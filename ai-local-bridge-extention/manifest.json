@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Local Project Bridge (Gemini & Claude)",
+  "version": "1.1",
+  "permissions": ["clipboardWrite"],
+  "host_permissions": [
+    "http://127.0.0.1:3333/*",
+    "https://gemini.google.com/*",
+    "https://claude.ai/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://gemini.google.com/*", "https://claude.ai/*"],
+      "js": ["content.js"]
+    }
+  ]
+}
