@@ -2,11 +2,15 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const crypto = require('crypto');
 
 // ============================================================================
-// KONFIGURASI KEAMANAN & SCOPE
+// KONFIGURASI KEAMANAN & SCOPE (v0.1.0)
 // ============================================================================
-const PORT = process.env.BRIDGE_PORT || 3333;
+const VERSION = '0.1.0';
+const HOST = '127.0.0.1';
+const START_PORT = Number(process.env.BRIDGE_PORT || 3333);
+const PORT_FALLBACK_MAX = Number(process.env.BRIDGE_PORT_MAX || 3345);
 const API_TOKEN = process.env.BRIDGE_TOKEN || 'lokal-bridge-token-aman';
 
 const cliTarget = process.argv[2];
@@ -17,11 +21,16 @@ if (!cliTarget) {
 }
 
 const PROJECT_ROOT = path.resolve(cliTarget);
-const PROJECT_NAME = path.basename(PROJECT_ROOT);
-const BACKUP_ROOT = path.resolve(os.homedir(), '.ai-bridge-backups', PROJECT_NAME);
+const PROJECT_NAME = path.basename(PROJECT_ROOT) || 'project';
+const PATH_HASH = crypto.createHash('sha256').update(PROJECT_ROOT).digest('hex').slice(0, 8);
+const PROJECT_ID = `${PROJECT_NAME}#${PATH_HASH}`;
+const BACKUP_KEY = `${PROJECT_NAME}_${PATH_HASH}`.replace(/[^a-zA-Z0-9._#-]/g, '_');
+const BACKUP_ROOT = path.resolve(os.homedir(), '.ai-bridge-backups', BACKUP_KEY);
 
 const IGNORED_DIRS = new Set(['node_modules', '.git', '.next', 'dist', 'build', '.cache', '__pycache__']);
 const IGNORED_FILES = new Set(['.env', '.env.local', '.env.production']);
+
+let activePort = null;
 
 // ============================================================================
 // UTILITAS KEAMANAN & BACKUP
@@ -102,6 +111,9 @@ const server = http.createServer((req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         return res.end(JSON.stringify({
             status: 'ok',
+            version: VERSION,
+            port: activePort,
+            projectId: PROJECT_ID,
             projectRoot: PROJECT_ROOT,
             projectName: PROJECT_NAME,
             hasGit: hasGitRepo(),
@@ -133,6 +145,9 @@ const server = http.createServer((req, res) => {
             switch (action) {
                 case 'get_info': {
                     result = {
+                        version: VERSION,
+                        port: activePort,
+                        projectId: PROJECT_ID,
                         projectName: PROJECT_NAME,
                         hasGit: hasGitRepo(),
                         backupDir: BACKUP_ROOT
@@ -145,6 +160,7 @@ const server = http.createServer((req, res) => {
                         fs.mkdirSync(PROJECT_ROOT, { recursive: true });
                     }
                     result = {
+                        projectId: PROJECT_ID,
                         projectName: PROJECT_NAME,
                         hasGit: hasGitRepo(),
                         files: listFilesRecursive(PROJECT_ROOT)
@@ -162,6 +178,7 @@ const server = http.createServer((req, res) => {
                         throw new Error(`File terlalu besar (${stat.size} bytes) untuk dibaca sekaligus.`);
                     }
                     result = {
+                        projectId: PROJECT_ID,
                         filepath,
                         content: fs.readFileSync(absRead, 'utf-8')
                     };
@@ -180,6 +197,7 @@ const server = http.createServer((req, res) => {
                     fs.writeFileSync(absWrite, content, 'utf-8');
 
                     result = {
+                        projectId: PROJECT_ID,
                         filepath,
                         mode: existed ? 'updated' : 'created',
                         backupSavedTo: backupPath
@@ -199,6 +217,7 @@ const server = http.createServer((req, res) => {
                     fs.unlinkSync(absDel);
 
                     result = {
+                        projectId: PROJECT_ID,
                         filepath,
                         deleted: true,
                         backupSavedTo: backupPath
@@ -219,11 +238,46 @@ const server = http.createServer((req, res) => {
     });
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-    console.log('======================================================');
-    console.log(`[AI Local Bridge] Berjalan di http://127.0.0.1:${PORT}`);
-    console.log(`[Folder Scope]    ${PROJECT_ROOT}`);
-    console.log(`[Status Git]      ${hasGitRepo() ? 'Aktif (.git ditemukan)' : 'Tidak ada .git (Auto-backup aktif)'}`);
-    console.log(`[Backup Dir]      ${BACKUP_ROOT}`);
-    console.log('======================================================');
-});
+// ============================================================================
+// START SERVER WITH AUTO-FALLBACK PORT
+// ============================================================================
+function startServer(portToTry) {
+    if (Number.isNaN(START_PORT) || START_PORT < 1024 || START_PORT > 65535) {
+        console.error(`ERROR: Port awal tidak valid (${START_PORT}).`);
+        process.exit(1);
+    }
+
+    if (portToTry > PORT_FALLBACK_MAX) {
+        console.error(`ERROR: Tidak ada port kosong pada rentang ${START_PORT}–${PORT_FALLBACK_MAX}.`);
+        process.exit(1);
+    }
+
+    const onError = (err) => {
+        server.off('listening', onListening);
+        if (err.code === 'EADDRINUSE') {
+            console.warn(`[AI Local Bridge] Port ${portToTry} sedang dipakai, mencoba port ${portToTry + 1}...`);
+            startServer(portToTry + 1);
+            return;
+        }
+        console.error(`[AI Local Bridge] Gagal menjalankan server pada port ${portToTry}:`, err.message);
+        process.exit(1);
+    };
+
+    const onListening = () => {
+        server.off('error', onError);
+        activePort = portToTry;
+        console.log('======================================================');
+        console.log(`[AI Local Bridge v${VERSION}] Aktif di http://${HOST}:${activePort}`);
+        console.log(`[Project ID]      ${PROJECT_ID}`);
+        console.log(`[Folder Scope]    ${PROJECT_ROOT}`);
+        console.log(`[Status Git]      ${hasGitRepo() ? 'Aktif (.git ditemukan)' : 'Tidak ada .git (Auto-backup aktif)'}`);
+        console.log(`[Backup Dir]      ${BACKUP_ROOT}`);
+        console.log('======================================================');
+    };
+
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(portToTry, HOST);
+}
+
+startServer(START_PORT);

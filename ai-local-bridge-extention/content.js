@@ -1,13 +1,37 @@
 (() => {
-  if (window.__aiBridgeLoaded) return;
+  if (window.__aiBridgeLoaded) {
+    if (typeof window.__aiBridgeSync === 'function') {
+      window.__aiBridgeSync();
+    }
+    return;
+  }
   window.__aiBridgeLoaded = true;
 
-  let mode = 'semi'; // 'semi' (default) | 'auto'
+  let workflowMode = 'plan'; // 'plan' | 'build'
+  let executionMode = 'semi'; // 'semi' | 'auto'
+  let autoPrefixEnabled = true;
   let autoTurns = 0;
   const MAX_AUTO_TURNS = 6;
   let lastProcessedSignature = '';
   let pendingDeleteCommand = null;
   let statusIntervalId = null;
+  let lastKnownUrl = window.location.href;
+  let isCollapsed = false;
+  let isInternalSubmitting = false;
+
+  let currentContext = {
+    chatUrl: window.location.href,
+    binding: null,
+    meta: null,
+    activeServers: [],
+    matchedServer: null,
+    mismatch: false
+  };
+  let currentTabState = {
+    activated: true,
+    selectedProjectId: null,
+    selectedPort: null
+  };
 
   function isContextValid() {
     try {
@@ -33,53 +57,100 @@
   panel.id = 'ai-local-bridge-panel';
   panel.style.cssText = `
     position: fixed; bottom: 18px; right: 18px; z-index: 2147483647;
-    width: 268px; background: #14171f; color: #f3f4f6;
+    width: 300px; background: #14171f; color: #f3f4f6;
     border: 1px solid #2d3343; border-radius: 10px;
-    padding: 12px; font-family: system-ui, -apple-system, sans-serif;
+    padding: 10px 12px; font-family: system-ui, -apple-system, sans-serif;
     font-size: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.45);
     display: flex; flex-direction: column; gap: 8px;
   `;
 
   panel.innerHTML = `
-    <div style="display:flex; justify-content:space-between; align-items:center;">
-      <span id="bridge-status" style="font-weight:700; color:#f59e0b;">● Checking Bridge...</span>
-      <span id="bridge-scope" style="font-size:10px; color:#9ca3af; max-width:115px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
-    </div>
-
-    <div style="display:flex; gap:6px; align-items:center; background:#1e2330; padding:6px 8px; border-radius:6px;">
-      <span style="color:#cbd5e1;">Mode:</span>
-      <select id="bridge-mode" style="flex:1; background:#11131a; color:#fff; border:1px solid #374151; border-radius:4px; padding:3px 6px; font-size:11px;">
-        <option value="semi" selected>Semi-Otomatis (Default)</option>
-        <option value="auto">Otomatis</option>
-      </select>
-    </div>
-
-    <button id="btn-copy-sys" type="button" style="cursor:pointer; padding:7px 8px; background:#2563eb; color:#fff; border:none; border-radius:6px; font-weight:600;">
-      1. Copy Instruksi Folder
-    </button>
-
-    <button id="btn-scan-run" type="button" style="cursor:pointer; padding:7px 8px; background:#059669; color:#fff; border:none; border-radius:6px; font-weight:600;">
-      2. Proses Perintah AI Terakhir
-    </button>
-
-    <div id="bridge-confirm-box" style="display:none; background:#3b1619; border:1px solid #ef4444; border-radius:6px; padding:8px; flex-direction:column; gap:6px;">
-      <div id="bridge-confirm-text" style="color:#fecaca; font-size:11px; line-height:1.4;"></div>
-      <div style="display:flex; gap:6px;">
-        <button id="btn-confirm-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#dc2626; color:#fff; border:none; border-radius:4px; font-weight:600;">Ya, Hapus</button>
-        <button id="btn-cancel-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#374151; color:#fff; border:none; border-radius:4px;">Batal</button>
+    <div id="bridge-drag-header" style="display:flex; justify-content:space-between; align-items:center; gap:6px; cursor:grab; user-select:none;">
+      <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+        <span id="bridge-status" style="font-weight:700; color:#f59e0b; white-space:nowrap;">● Checking...</span>
+        <span id="bridge-scope" style="font-size:10px; color:#9ca3af; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+      </div>
+      <div style="display:flex; align-items:center; gap:4px;">
+        <span id="bridge-mini-badge" style="font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#1d4ed8; color:#fff;">PLAN</span>
+        <button id="btn-toggle-collapse" type="button" title="Collapse / Expand" style="cursor:pointer; background:#1f2534; color:#e5e7eb; border:1px solid #374151; border-radius:4px; padding:1px 6px; font-size:11px; line-height:1.4;">_</button>
       </div>
     </div>
 
-    <div id="bridge-log" style="background:#0e1015; border-radius:6px; padding:7px; color:#cbd5e1; font-size:11px; line-height:1.4; max-height:92px; overflow-y:auto;">
-      Siap. Klik "1. Copy Instruksi Folder" lalu paste ke chat.
+    <div id="bridge-body" style="display:flex; flex-direction:column; gap:8px;">
+      <div id="bridge-alert-bar" style="display:none; background:#2a191c; border:1px solid #ef4444; border-radius:6px; padding:6px 8px; font-size:11px; color:#fecaca; line-height:1.35;"></div>
+
+      <div style="display:flex; flex-direction:column; gap:5px; background:#1b202c; padding:7px; border-radius:6px; border:1px solid #272f41;">
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button id="btn-phase-plan" type="button" style="cursor:pointer; padding:5px; border-radius:4px; border:1px solid #3b82f6; background:#1d4ed8; color:#fff; font-weight:700; font-size:11px;">Plan</button>
+          <button id="btn-phase-build" type="button" style="cursor:pointer; padding:5px; border-radius:4px; border:1px solid #374151; background:#11131a; color:#cbd5e1; font-weight:600; font-size:11px;">Build</button>
+        </div>
+        <label style="display:flex; align-items:center; gap:6px; font-size:11px; color:#cbd5e1; cursor:pointer; user-select:none;">
+          <input id="chk-auto-prefix" type="checkbox" checked style="margin:0; cursor:pointer;" />
+          <span>Auto-sisipkan <code style="color:#93c5fd;">[MODE: PLAN/BUILD]</code> saat kirim</span>
+        </label>
+      </div>
+
+      <div id="bridge-build-opts" style="display:none; gap:6px; align-items:center; background:#1e2330; padding:6px 8px; border-radius:6px;">
+        <span style="color:#cbd5e1; font-size:11px;">Eksekusi:</span>
+        <select id="bridge-exec-mode" style="flex:1; background:#11131a; color:#fff; border:1px solid #374151; border-radius:4px; padding:3px 6px; font-size:11px;">
+          <option value="semi" selected>Semi-Otomatis</option>
+          <option value="auto">Otomatis</option>
+        </select>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:4px;">
+        <div style="font-size:10px; color:#9ca3af;">Kontrak Awal / Re-brief Sesi</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button id="btn-send-sys" type="button" style="cursor:pointer; padding:6px 7px; background:#2563eb; color:#fff; border:none; border-radius:6px; font-weight:600; font-size:11px;">
+            Brief ke Chat
+          </button>
+          <button id="btn-copy-sys" type="button" style="cursor:pointer; padding:6px 7px; background:#273043; color:#f3f4f6; border:1px solid #3b465e; border-radius:6px; font-weight:600; font-size:11px;">
+            Copy Brief
+          </button>
+        </div>
+      </div>
+
+      <div id="bridge-build-actions" style="display:none; flex-direction:column; gap:4px;">
+        <div style="font-size:10px; color:#9ca3af;">Perintah AI Terakhir</div>
+        <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+          <button id="btn-run-now" type="button" style="cursor:pointer; padding:6px 7px; background:#059669; color:#fff; border:none; border-radius:6px; font-weight:600; font-size:11px;">
+            Jalankan
+          </button>
+          <button id="btn-copy-cmd" type="button" style="cursor:pointer; padding:6px 7px; background:#273043; color:#f3f4f6; border:1px solid #3b465e; border-radius:6px; font-weight:600; font-size:11px;">
+            Copy JSON
+          </button>
+        </div>
+      </div>
+
+      <div id="bridge-confirm-box" style="display:none; background:#3b1619; border:1px solid #ef4444; border-radius:6px; padding:8px; flex-direction:column; gap:6px;">
+        <div id="bridge-confirm-text" style="color:#fecaca; font-size:11px; line-height:1.4;"></div>
+        <div style="display:flex; gap:6px;">
+          <button id="btn-confirm-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#dc2626; color:#fff; border:none; border-radius:4px; font-weight:600;">Ya, Hapus</button>
+          <button id="btn-cancel-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#374151; color:#fff; border:none; border-radius:4px;">Batal</button>
+        </div>
+      </div>
+
+      <div id="bridge-log" style="background:#0e1015; border-radius:6px; padding:7px; color:#cbd5e1; font-size:11px; line-height:1.4; max-height:84px; overflow-y:auto;">
+        Kirim "Brief ke Chat" sekali di awal sesi, lalu tinggal switch Plan/Build.
+      </div>
     </div>
   `;
 
   document.body.appendChild(panel);
 
+  const dragHeaderEl = document.getElementById('bridge-drag-header');
+  const bodyEl = document.getElementById('bridge-body');
+  const btnCollapseEl = document.getElementById('btn-toggle-collapse');
+  const miniBadgeEl = document.getElementById('bridge-mini-badge');
   const statusEl = document.getElementById('bridge-status');
   const scopeEl = document.getElementById('bridge-scope');
-  const modeSelect = document.getElementById('bridge-mode');
+  const alertBarEl = document.getElementById('bridge-alert-bar');
+  const btnPhasePlan = document.getElementById('btn-phase-plan');
+  const btnPhaseBuild = document.getElementById('btn-phase-build');
+  const chkAutoPrefix = document.getElementById('chk-auto-prefix');
+  const buildOptsEl = document.getElementById('bridge-build-opts');
+  const buildActionsEl = document.getElementById('bridge-build-actions');
+  const execModeSelect = document.getElementById('bridge-exec-mode');
   const logEl = document.getElementById('bridge-log');
   const confirmBox = document.getElementById('bridge-confirm-box');
   const confirmText = document.getElementById('bridge-confirm-text');
@@ -88,6 +159,101 @@
     if (logEl) logEl.textContent = msg;
   }
 
+  // Dragging mini-dock
+  (() => {
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let origLeft = 0;
+    let origTop = 0;
+
+    dragHeaderEl.addEventListener('mousedown', (e) => {
+      if (e.target === btnCollapseEl) return;
+      const rect = panel.getBoundingClientRect();
+      dragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      origLeft = rect.left;
+      origTop = rect.top;
+      panel.style.left = `${origLeft}px`;
+      panel.style.top = `${origTop}px`;
+      panel.style.right = 'auto';
+      panel.style.bottom = 'auto';
+      dragHeaderEl.style.cursor = 'grabbing';
+    });
+
+    window.addEventListener('mousemove', (e) => {
+      if (!dragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      const maxX = Math.max(8, window.innerWidth - panel.offsetWidth - 8);
+      const maxY = Math.max(8, window.innerHeight - panel.offsetHeight - 8);
+      panel.style.left = `${Math.min(maxX, Math.max(8, origLeft + dx))}px`;
+      panel.style.top = `${Math.min(maxY, Math.max(8, origTop + dy))}px`;
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (!dragging) return;
+      dragging = false;
+      dragHeaderEl.style.cursor = 'grab';
+    });
+  })();
+
+  function applyCollapseUI() {
+    if (isCollapsed) {
+      bodyEl.style.display = 'none';
+      panel.style.width = 'auto';
+      btnCollapseEl.textContent = '+';
+    } else {
+      bodyEl.style.display = 'flex';
+      panel.style.width = '300px';
+      btnCollapseEl.textContent = '_';
+    }
+  }
+
+  btnCollapseEl.addEventListener('click', () => {
+    isCollapsed = !isCollapsed;
+    applyCollapseUI();
+  });
+
+  function renderWorkflowModeUI() {
+    const isBuild = workflowMode === 'build';
+    btnPhasePlan.style.background = !isBuild ? '#1d4ed8' : '#11131a';
+    btnPhasePlan.style.borderColor = !isBuild ? '#3b82f6' : '#374151';
+    btnPhasePlan.style.color = !isBuild ? '#fff' : '#cbd5e1';
+
+    btnPhaseBuild.style.background = isBuild ? '#047857' : '#11131a';
+    btnPhaseBuild.style.borderColor = isBuild ? '#10b981' : '#374151';
+    btnPhaseBuild.style.color = isBuild ? '#fff' : '#cbd5e1';
+
+    miniBadgeEl.textContent = isBuild ? 'BUILD' : 'PLAN';
+    miniBadgeEl.style.background = isBuild ? '#047857' : '#1d4ed8';
+
+    buildOptsEl.style.display = isBuild ? 'flex' : 'none';
+    buildActionsEl.style.display = isBuild ? 'flex' : 'none';
+  }
+
+  btnPhasePlan.addEventListener('click', () => {
+    workflowMode = 'plan';
+    autoTurns = 0;
+    renderWorkflowModeUI();
+    setLog('Mode: PLAN. Prompt berikutnya otomatis diawali [MODE: PLAN].');
+  });
+
+  btnPhaseBuild.addEventListener('click', () => {
+    workflowMode = 'build';
+    autoTurns = 0;
+    renderWorkflowModeUI();
+    setLog('Mode: BUILD. Prompt berikutnya otomatis diawali [MODE: BUILD].');
+  });
+
+  chkAutoPrefix.addEventListener('change', (e) => {
+    autoPrefixEnabled = e.target.checked;
+    setLog(autoPrefixEnabled ? 'Auto-sisipkan tag mode aktif.' : 'Auto-sisipkan tag mode dimatikan.');
+  });
+
+  renderWorkflowModeUI();
+
   async function copyToClipboard(text) {
     try {
       if (navigator.clipboard && window.isSecureContext) {
@@ -95,7 +261,7 @@
         return true;
       }
     } catch {
-      // Lanjut ke fallback execCommand
+      // Fallback execCommand
     }
 
     try {
@@ -118,7 +284,9 @@
   function sendBridgeMessage(msg, cb) {
     if (!isContextValid()) {
       cleanupInvalidContext();
-      alert('Ekstensi baru saja di-reload. Silakan refresh (F5) halaman chat ini.');
+      if (typeof cb === 'function') {
+        cb({ ok: false, error: 'Konteks ekstensi tidak valid. Silakan refresh (F5) halaman.' });
+      }
       return;
     }
     try {
@@ -128,13 +296,72 @@
             cleanupInvalidContext();
             return;
           }
-          cb({ ok: false, error: chrome.runtime.lastError.message });
+          if (typeof cb === 'function') {
+            cb({ ok: false, error: chrome.runtime.lastError.message });
+          }
           return;
         }
-        cb(res);
+        if (typeof cb === 'function') cb(res);
       });
     } catch {
       cleanupInvalidContext();
+    }
+  }
+
+  function renderContextUI() {
+    if (!statusEl || !scopeEl || !alertBarEl) return;
+
+    const servers = currentContext.activeServers || [];
+    const binding = currentContext.binding || null;
+    const matched = currentContext.matchedServer || null;
+    const mismatch = Boolean(currentContext.mismatch);
+
+    alertBarEl.style.display = 'none';
+
+    if (mismatch && binding) {
+      statusEl.textContent = '● Mismatch';
+      statusEl.style.color = '#f87171';
+      scopeEl.textContent = binding.projectId;
+      alertBarEl.style.display = 'block';
+      alertBarEl.textContent = `Binding chat (${binding.projectId}) tidak cocok dengan server aktif. Atur lewat ikon ekstensi.`;
+      return;
+    }
+
+    if (matched) {
+      statusEl.textContent = '● Connected';
+      statusEl.style.color = '#34d399';
+      scopeEl.textContent = `${matched.projectName} :${matched.port}`;
+      scopeEl.title = `${matched.projectId} | ${matched.projectRoot || ''}`;
+      return;
+    }
+
+    if (binding) {
+      statusEl.textContent = '● Offline';
+      statusEl.style.color = '#fbbf24';
+      scopeEl.textContent = binding.projectId;
+      alertBarEl.style.display = 'block';
+      alertBarEl.style.borderColor = '#f59e0b';
+      alertBarEl.style.background = '#2a2214';
+      alertBarEl.style.color = '#fde68a';
+      alertBarEl.textContent = `Server untuk ${binding.projectId} belum aktif.`;
+      return;
+    }
+
+    scopeEl.textContent = 'Unbound';
+    if (servers.length === 0) {
+      statusEl.textContent = '● Offline';
+      statusEl.style.color = '#f87171';
+    } else if (servers.length > 1) {
+      statusEl.textContent = `● ${servers.length} Servers`;
+      statusEl.style.color = '#fbbf24';
+      alertBarEl.style.display = 'block';
+      alertBarEl.style.borderColor = '#f59e0b';
+      alertBarEl.style.background = '#2a2214';
+      alertBarEl.style.color = '#fde68a';
+      alertBarEl.textContent = `${servers.length} server aktif. Pilih & bind projek via ikon ekstensi.`;
+    } else {
+      statusEl.textContent = '● Ready';
+      statusEl.style.color = '#60a5fa';
     }
   }
 
@@ -143,56 +370,225 @@
       cleanupInvalidContext();
       return;
     }
-    sendBridgeMessage({ type: 'BRIDGE_REQUEST', method: 'GET', path: '/status' }, (res) => {
-      if (!statusEl || !scopeEl) return;
-      if (res && res.ok && res.data && res.data.status === 'ok') {
-        statusEl.textContent = '● Bridge Terhubung';
-        statusEl.style.color = '#34d399';
-        scopeEl.textContent = res.data.projectName || '';
-        scopeEl.title = `${res.data.projectRoot} | Git: ${res.data.hasGit ? 'Ya' : 'Tidak'}`;
-      } else {
-        statusEl.textContent = '● Bridge Offline';
-        statusEl.style.color = '#f87171';
-        scopeEl.textContent = '';
-      }
+    sendBridgeMessage({
+      type: 'GET_TAB_CONTEXT',
+      chatUrl: window.location.href
+    }, (res) => {
+      if (!res || !res.ok) return;
+      currentContext = res.context || currentContext;
+      currentTabState = res.tabState || currentTabState;
+      renderContextUI();
     });
   }
 
-  refreshStatus();
-  statusIntervalId = setInterval(refreshStatus, 5000);
+  window.__aiBridgeSync = refreshStatus;
 
-  modeSelect.addEventListener('change', (e) => {
-    mode = e.target.value;
-    autoTurns = 0;
-    setLog(`Mode diubah ke: ${mode === 'auto' ? 'Otomatis' : 'Semi-Otomatis'}.`);
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg && msg.type === 'BRIDGE_STATE_SYNC') {
+      if (msg.context) currentContext = msg.context;
+      if (msg.tabState) currentTabState = msg.tabState;
+      renderContextUI();
+    }
   });
 
-  const SYSTEM_PROMPT = `Kamu terhubung dengan Local Project Bridge pada folder projek lokal yang sudah diizinkan pengguna.
-Untuk menjalankan aksi pada folder projek, tulis TEPAT SATU blok kode dengan bahasa "bridge" berisi JSON valid:
+  refreshStatus();
+  statusIntervalId = setInterval(() => {
+    if (window.location.href !== lastKnownUrl) {
+      lastKnownUrl = window.location.href;
+      lastProcessedSignature = '';
+    }
+    refreshStatus();
+  }, 4000);
+
+  execModeSelect.addEventListener('change', (e) => {
+    executionMode = e.target.value;
+    autoTurns = 0;
+    setLog(`Eksekusi diubah ke: ${executionMode === 'auto' ? 'Otomatis' : 'Semi-Otomatis'}.`);
+  });
+
+  function getActiveTargetSpec() {
+    const matched = currentContext.matchedServer;
+    const binding = currentContext.binding;
+    if (matched) {
+      return {
+        port: matched.port,
+        expectedProjectId: matched.projectId,
+        projectName: matched.projectName
+      };
+    }
+    if (binding) {
+      return {
+        port: binding.lastKnownPort || null,
+        expectedProjectId: binding.projectId,
+        projectName: binding.projectName || binding.projectId
+      };
+    }
+    if ((currentContext.activeServers || []).length === 1) {
+      const only = currentContext.activeServers[0];
+      return {
+        port: only.port,
+        expectedProjectId: null,
+        projectName: only.projectName
+      };
+    }
+    return {
+      port: currentTabState.selectedPort || null,
+      expectedProjectId: currentTabState.selectedProjectId || null,
+      projectName: currentTabState.selectedProjectId || 'belum dipilih'
+    };
+  }
+
+  // Kontrak dual-mode dikirim sekali di awal (atau saat Re-brief)
+  function buildSessionBrief() {
+    const target = getActiveTargetSpec();
+    const projectLabel = target.expectedProjectId || target.projectName || 'projek lokal aktif';
+
+    return `[BRIDGE CONTRACT]
+Kamu terhubung dengan Local Project Bridge untuk projek target: "${projectLabel}".
+Hanya rujuk dan operasikan file pada projek target ini; jangan mencampuradukkan konteks projek lain.
+
+Dalam percakapan ini, pengguna akan berganti fase menggunakan penanda di awal pesan:
+1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. DILARANG menulis blok kode \`\`\`bridge maupun melakukan mutasi/penghapusan file.
+2. \`[MODE: BUILD]\` -> Fokus pada eksekusi ke folder projek. Untuk menjalankan aksi file, tulis TEPAT SATU blok kode dengan bahasa \`bridge\` berisi JSON valid:
 
 \`\`\`bridge
 {"action": "list_files"}
 \`\`\`
 
-Aksi yang tersedia (field "action"):
-- "list_files" -> tanpa field tambahan
-- "read_file" -> sertakan "filepath" (path relatif dari root projek)
-- "write_file" -> sertakan "filepath" dan "content" (isi file lengkap sebagai string JSON valid)
-- "delete_file" -> sertakan "filepath" (memerlukan konfirmasi pengguna)
+Aksi yang tersedia pada \`[MODE: BUILD]\`:
+- \`"list_files"\` -> tanpa field tambahan
+- \`"read_file"\` -> sertakan \`"filepath"\` (path relatif dari root projek)
+- \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (isi file lengkap sebagai string JSON valid)
+- \`"delete_file"\` -> sertakan \`"filepath"\` (memerlukan konfirmasi pengguna)
 
-Aturan kerja:
-- Selalu panggil "list_files" dan "read_file" pada file terkait terlebih dahulu sebelum mengubah isi file.
+Aturan wajib:
+- Selalu panggil \`"list_files"\` dan \`"read_file"\` pada file terkait terlebih dahulu sebelum mengubah isi file.
 - Edit hanya file yang relevan pada folder yang sudah berisi file; susun struktur file yang sesuai pada folder kosong.
 - Jelaskan rencana dan alasan sebelum memindah atau menghapus file.
-- Jangan menulis blok kode berlabel bridge di luar perintah eksekusi yang aktif.`;
+- Jika pesan diawali \`[MODE: PLAN]\`, patuhi larangan mengeluarkan blok \`\`\`bridge meskipun sebelumnya berada di \`[MODE: BUILD]\`.`;
+  }
+
+  function findChatInputElement() {
+    const candidates = Array.from(document.querySelectorAll('textarea, div[contenteditable="true"]'))
+      .filter((el) => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 120 && rect.height > 20 && !el.closest('#ai-local-bridge-panel');
+      });
+    return candidates[candidates.length - 1] || null;
+  }
+
+  function readInputText(el) {
+    if (!el) return '';
+    return el.tagName === 'TEXTAREA' ? (el.value || '') : (el.innerText || el.textContent || '');
+  }
+
+  function writeInputText(el, text) {
+    if (!el) return;
+    el.focus();
+    if (el.tagName === 'TEXTAREA') {
+      el.value = text;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    } else {
+      el.textContent = text;
+      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+    }
+  }
+
+  function insertTextToChatInput(text, shouldAutoSend = false) {
+    const inputEl = findChatInputElement();
+    if (!inputEl) return false;
+
+    writeInputText(inputEl, text);
+
+    if (shouldAutoSend) {
+      isInternalSubmitting = true;
+      setTimeout(() => {
+        const enterEvent = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          keyCode: 13,
+          which: 13,
+          bubbles: true,
+          cancelable: true
+        });
+        inputEl.dispatchEvent(enterEvent);
+        setTimeout(() => {
+          isInternalSubmitting = false;
+        }, 150);
+      }, 250);
+    }
+
+    return true;
+  }
+
+  function ensureModePrefixOnInput() {
+    if (!autoPrefixEnabled || isInternalSubmitting) return;
+    const inputEl = findChatInputElement();
+    if (!inputEl) return;
+
+    const currentText = readInputText(inputEl);
+    const trimmed = currentText.trim();
+    if (!trimmed) return;
+
+    // Jangan sisipkan tag mode ke kontrak awal atau hasil bridge otomatis
+    if (trimmed.startsWith('[BRIDGE CONTRACT]') || trimmed.startsWith('[Hasil Bridge') || trimmed.startsWith('[Bridge ')) {
+      return;
+    }
+
+    const desiredTag = `[MODE: ${workflowMode.toUpperCase()}]`;
+    const withoutOldTag = trimmed.replace(/^\[MODE:\s*(PLAN|BUILD)\]\s*/i, '');
+    const nextText = `${desiredTag}\n${withoutOldTag}`;
+
+    if (currentText.trim() !== nextText.trim()) {
+      writeInputText(inputEl, nextText);
+    }
+  }
+
+  // Intercept Enter di kotak chat (sebelum web chat memproses submit)
+  document.addEventListener('keydown', (e) => {
+    if (!autoPrefixEnabled || isInternalSubmitting) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
+    const target = e.target;
+    if (!target || target.closest('#ai-local-bridge-panel')) return;
+    const isChatBox = target.tagName === 'TEXTAREA' || target.isContentEditable || Boolean(target.closest('[contenteditable="true"]'));
+    if (!isChatBox) return;
+
+    ensureModePrefixOnInput();
+  }, true);
+
+  // Intercept klik tombol Send di halaman chat (Gemini / Claude)
+  document.addEventListener('pointerdown', (e) => {
+    if (!autoPrefixEnabled || isInternalSubmitting) return;
+    const btn = e.target?.closest?.('button, [role="button"]');
+    if (!btn || btn.closest('#ai-local-bridge-panel')) return;
+    const label = `${btn.getAttribute('aria-label') || ''} ${btn.innerText || ''}`.toLowerCase();
+    if (label.includes('send') || label.includes('kirim') || btn.type === 'submit') {
+      ensureModePrefixOnInput();
+    }
+  }, true);
+
+  document.getElementById('btn-send-sys').addEventListener('click', async () => {
+    if (currentContext.mismatch) {
+      setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
+      return;
+    }
+    const briefText = buildSessionBrief();
+    const inserted = insertTextToChatInput(briefText, false);
+    if (inserted) {
+      setLog('Kontrak dual-mode diisikan ke kotak chat. Kirim sekali untuk memulai.');
+    } else {
+      const copied = await copyToClipboard(briefText);
+      setLog(copied ? 'Input chat tidak ditemukan; kontrak disalin ke clipboard.' : 'Gagal mengisi maupun menyalin kontrak.');
+    }
+  });
 
   document.getElementById('btn-copy-sys').addEventListener('click', async () => {
-    const copied = await copyToClipboard(SYSTEM_PROMPT);
-    if (copied) {
-      setLog('Instruksi folder berhasil disalin! Paste (Ctrl+V) ke chat AI.');
-    } else {
-      setLog('Gagal menyalin ke clipboard. Coba klik area chat lalu tekan tombol lagi.');
+    if (currentContext.mismatch) {
+      setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
+      return;
     }
+    const copied = await copyToClipboard(buildSessionBrief());
+    setLog(copied ? 'Kontrak dual-mode disalin ke clipboard.' : 'Gagal menyalin ke clipboard.');
   });
 
   function parseBridgeJson(raw) {
@@ -269,49 +665,32 @@ Aturan kerja:
     return null;
   }
 
-  function injectResultToChat(formattedResult, shouldAutoSend) {
-    const candidates = Array.from(document.querySelectorAll('textarea, div[contenteditable="true"]'))
-      .filter((el) => {
-        const rect = el.getBoundingClientRect();
-        return rect.width > 120 && rect.height > 20 && !el.closest('#ai-local-bridge-panel');
-      });
-
-    const inputEl = candidates[candidates.length - 1];
-    if (!inputEl) {
+  function deliverResultText(formattedResult, shouldAutoSend) {
+    const inserted = insertTextToChatInput(formattedResult, shouldAutoSend);
+    if (inserted) {
+      setLog(shouldAutoSend ? 'Hasil dikirim otomatis ke chat.' : 'Hasil diisikan ke kotak chat.');
+    } else {
       copyToClipboard(formattedResult);
-      setLog('Input chat tidak terdeteksi. Hasil disalin ke clipboard (Ctrl+V).');
-      return;
-    }
-
-    inputEl.focus();
-
-    if (inputEl.tagName === 'TEXTAREA') {
-      inputEl.value = formattedResult;
-      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    } else {
-      inputEl.textContent = formattedResult;
-      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, data: formattedResult }));
-    }
-
-    if (shouldAutoSend) {
-      setTimeout(() => {
-        const enterEvent = new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true
-        });
-        inputEl.dispatchEvent(enterEvent);
-      }, 250);
-      setLog('Hasil dikirim otomatis ke chat.');
-    } else {
-      setLog('Hasil dimasukkan ke kotak chat. Tekan Enter / kirim.');
+      setLog('Input chat tidak terdeteksi; hasil disalin ke clipboard.');
     }
   }
 
   function executeCommandPayload(cmdPayload) {
+    if (workflowMode !== 'build') {
+      setLog('Mode saat ini Plan: pindah ke mode Build untuk menjalankan perintah file.');
+      return;
+    }
+
+    if (currentContext.mismatch) {
+      setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
+      return;
+    }
+
+    if (!currentContext.binding && (currentContext.activeServers || []).length > 1) {
+      setLog('Pilih dan bind projek terlebih dahulu karena ada >1 server aktif.');
+      return;
+    }
+
     if (cmdPayload.action === 'delete_file' && cmdPayload.confirmed !== true) {
       pendingDeleteCommand = cmdPayload;
       confirmText.textContent = `Konfirmasi hapus file: "${cmdPayload.filepath}"? (Backup akan disimpan sebelum dihapus)`;
@@ -320,22 +699,29 @@ Aturan kerja:
       return;
     }
 
-    sendBridgeMessage({ type: 'BRIDGE_REQUEST', method: 'POST', payload: cmdPayload }, (res) => {
+    const target = getActiveTargetSpec();
+    sendBridgeMessage({
+      type: 'BRIDGE_REQUEST',
+      method: 'POST',
+      port: target.port,
+      expectedProjectId: target.expectedProjectId,
+      payload: cmdPayload
+    }, (res) => {
       if (!res || !res.ok) {
         const errMsg = res?.data?.error || res?.error || 'Gagal menjalankan perintah.';
         setLog(`Error: ${errMsg}`);
-        injectResultToChat(`[Bridge Error]: ${errMsg}`, false);
+        deliverResultText(`[Bridge Error]: ${errMsg}`, false);
         return;
       }
 
       const formatted = `[Hasil Bridge - ${cmdPayload.action}]:\n\`\`\`json\n${JSON.stringify(res.data.result, null, 2)}\n\`\`\``;
       setLog(`Sukses: ${cmdPayload.action} ${cmdPayload.filepath || ''}`);
 
-      if (mode === 'auto' && autoTurns < MAX_AUTO_TURNS) {
+      if (executionMode === 'auto' && autoTurns < MAX_AUTO_TURNS) {
         autoTurns += 1;
-        injectResultToChat(formatted, true);
+        deliverResultText(formatted, true);
       } else {
-        injectResultToChat(formatted, false);
+        deliverResultText(formatted, false);
       }
     });
   }
@@ -354,10 +740,10 @@ Aturan kerja:
     pendingDeleteCommand = null;
     confirmBox.style.display = 'none';
     setLog(`Penghapusan "${cancelledFile}" dibatalkan.`);
-    injectResultToChat(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false);
+    deliverResultText(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false);
   });
 
-  document.getElementById('btn-scan-run').addEventListener('click', () => {
+  document.getElementById('btn-run-now').addEventListener('click', () => {
     try {
       const cmd = extractLatestCommand();
       if (!cmd) {
@@ -371,13 +757,32 @@ Aturan kerja:
     }
   });
 
+  document.getElementById('btn-copy-cmd').addEventListener('click', async () => {
+    try {
+      const cmd = extractLatestCommand();
+      if (!cmd) {
+        setLog('Tidak ada blok perintah JSON ditemukan.');
+        return;
+      }
+      const copied = await copyToClipboard(JSON.stringify(cmd, null, 2));
+      setLog(copied ? 'JSON perintah disalin ke clipboard.' : 'Gagal menyalin JSON perintah.');
+    } catch (e) {
+      setLog(`JSON perintah tidak valid: ${e.message}`);
+    }
+  });
+
   const observer = new MutationObserver(() => {
     if (!isContextValid()) {
       observer.disconnect();
       cleanupInvalidContext();
       return;
     }
-    if (mode !== 'auto') return;
+    if (window.location.href !== lastKnownUrl) {
+      lastKnownUrl = window.location.href;
+      lastProcessedSignature = '';
+      refreshStatus();
+    }
+    if (workflowMode !== 'build' || executionMode !== 'auto') return;
     try {
       const cmd = extractLatestCommand();
       if (!cmd) return;

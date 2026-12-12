@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Local Bridge</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      padding: 12px;
+      width: 336px;
+      background: #12151c;
+      color: #f3f4f6;
+      font-family: system-ui, -apple-system, sans-serif;
+      font-size: 12px;
+      line-height: 1.4;
+    }
+    h1 {
+      margin: 0 0 10px 0;
+      font-size: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #1f2937;
+      color: #cbd5e1;
+      border: 1px solid #334155;
+    }
+    .box {
+      background: #191d27;
+      border: 1px solid #2a3142;
+      border-radius: 8px;
+      padding: 9px 10px;
+      margin-bottom: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: #9ca3af;
+    }
+    .url-text {
+      font-size: 11px;
+      word-break: break-all;
+      color: #d1d5db;
+    }
+    .status-ok { color: #34d399; font-weight: 600; }
+    .status-warn { color: #fbbf24; font-weight: 600; }
+    .status-err { color: #f87171; font-weight: 600; }
+    select, button {
+      width: 100%;
+      height: 30px;
+      border-radius: 6px;
+      font-size: 11px;
+      padding: 0 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    select {
+      justify-content: flex-start;
+      background: #10131a;
+      color: #f9fafb;
+      border: 1px solid #374151;
+    }
+    button {
+      border: none;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-primary { background: #2563eb; color: #fff; }
+    .btn-success { background: #059669; color: #fff; }
+    .btn-secondary { background: #273043; color: #e5e7eb; border: 1px solid #374151; }
+    .btn-danger { background: #7f1d1d; color: #fecaca; border: 1px solid #991b1b; }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+    }
+    .log {
+      font-size: 11px;
+      color: #cbd5e1;
+      background: #0d1016;
+      border: 1px solid #222938;
+      border-radius: 8px;
+      padding: 8px 10px;
+      min-height: 34px;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h1>
+    <span>AI Local Bridge</span>
+    <span class="badge">v0.1.0</span>
+  </h1>
+
+  <div class="box">
+    <div class="label">Tab & URL Chat</div>
+    <div id="tab-status" class="status-warn">Memuat status...</div>
+    <div id="chat-url" class="url-text">-</div>
+  </div>
+
+  <div class="box">
+    <div class="label">Binding Projek</div>
+    <div id="binding-info">Belum terikat</div>
+    <select id="server-select"></select>
+    <div class="row-2">
+      <button id="btn-bind" class="btn-success" type="button">Bind Chat</button>
+      <button id="btn-unbind" class="btn-danger" type="button">Unbind</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="label">Aktivasi & Port Discovery</div>
+    <div class="row-2">
+      <button id="btn-activate" class="btn-primary" type="button">Aktifkan Tab</button>
+      <button id="btn-rescan" class="btn-secondary" type="button">Scan Server</button>
+    </div>
+  </div>
+
+  <div class="box">
+    <div class="label">Backup Binding (JSON)</div>
+    <div class="row-2">
+      <button id="btn-export" class="btn-secondary" type="button">Export JSON</button>
+      <button id="btn-import" class="btn-secondary" type="button">Import JSON</button>
+    </div>
+    <input id="import-file" type="file" accept="application/json" style="display:none;" />
+  </div>
+
+  <div id="popup-log" class="log">Siap.</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
