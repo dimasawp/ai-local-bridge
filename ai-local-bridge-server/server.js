@@ -139,7 +139,7 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
         try {
             const payload = JSON.parse(rawBody);
-            const { action, filepath, content } = payload;
+            const { action, filepath, content, startLine, limit } = payload;
             let result;
 
             switch (action) {
@@ -177,11 +177,35 @@ const server = http.createServer((req, res) => {
                     if (stat.size > 512 * 1024) {
                         throw new Error(`File terlalu besar (${stat.size} bytes) untuk dibaca sekaligus.`);
                     }
-                    result = {
-                        projectId: PROJECT_ID,
-                        filepath,
-                        content: fs.readFileSync(absRead, 'utf-8')
-                    };
+                    const rawContent = fs.readFileSync(absRead, 'utf-8');
+                    const allLines = rawContent.split(/\r?\n/);
+                    const totalLines = allLines.length;
+
+                    const hasRange = startLine !== undefined || limit !== undefined;
+                    if (hasRange) {
+                        const safeStart = Math.max(1, Number(startLine) || 1);
+                        const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 250));
+                        const startIdx = safeStart - 1;
+                        const endIdx = Math.min(totalLines, startIdx + safeLimit);
+                        const slicedLines = allLines.slice(startIdx, endIdx);
+
+                        result = {
+                            projectId: PROJECT_ID,
+                            filepath,
+                            startLine: safeStart,
+                            endLine: endIdx,
+                            totalLines,
+                            hasMore: endIdx < totalLines,
+                            content: slicedLines.join('\n')
+                        };
+                    } else {
+                        result = {
+                            projectId: PROJECT_ID,
+                            filepath,
+                            totalLines,
+                            content: rawContent
+                        };
+                    }
                     break;
                 }
 

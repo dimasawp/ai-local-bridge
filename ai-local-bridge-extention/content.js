@@ -12,7 +12,12 @@
   let autoPrefixEnabled = true;
   let autoTurns = 0;
   const MAX_AUTO_TURNS = 6;
+  const MAX_INLINE_CHARS = 14000;
+  const MAX_LOG_ENTRIES = 5;
+  let logHistory = [];
+  let isLogExpanded = false;
   let lastProcessedSignature = '';
+  let lastObservedDebounceSig = '';
   let pendingDeleteCommand = null;
   let statusIntervalId = null;
   let lastKnownUrl = window.location.href;
@@ -130,8 +135,14 @@
         </div>
       </div>
 
-      <div id="bridge-log" style="background:#0e1015; border-radius:6px; padding:7px; color:#cbd5e1; font-size:11px; line-height:1.4; max-height:84px; overflow-y:auto;">
-        Kirim "Brief ke Chat" sekali di awal sesi, lalu tinggal switch Plan/Build.
+      <div style="background:#0e1015; border-radius:6px; padding:6px 7px; border:1px solid #1f2430; display:flex; flex-direction:column; gap:4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <span style="font-size:10px; color:#9ca3af; font-weight:600;">Log Aktivitas</span>
+          <button id="btn-toggle-log" type="button" title="Expand / Collapse 5 baris log" style="cursor:pointer; background:#1a1f2b; color:#cbd5e1; border:1px solid #2f374a; border-radius:4px; padding:0 6px; font-size:10px; line-height:1.45;">5L ▾</button>
+        </div>
+        <div id="bridge-log" style="color:#cbd5e1; font-size:11px; line-height:1.35; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">
+          Siap. Kirim "Brief ke Chat" sekali di awal sesi.
+        </div>
       </div>
     </div>
   `;
@@ -151,13 +162,63 @@
   const buildOptsEl = document.getElementById('bridge-build-opts');
   const buildActionsEl = document.getElementById('bridge-build-actions');
   const execModeSelect = document.getElementById('bridge-exec-mode');
+  const btnToggleLog = document.getElementById('btn-toggle-log');
   const logEl = document.getElementById('bridge-log');
   const confirmBox = document.getElementById('bridge-confirm-box');
   const confirmText = document.getElementById('bridge-confirm-text');
 
-  function setLog(msg) {
-    if (logEl) logEl.textContent = msg;
+  function formatClockNow() {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    const ss = String(now.getSeconds()).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
   }
+
+  function renderLogView() {
+    if (!logEl || !btnToggleLog) return;
+    const visibleEntries = logHistory.slice(-MAX_LOG_ENTRIES);
+    if (visibleEntries.length === 0) {
+      logEl.textContent = 'Siap.';
+    } else if (isLogExpanded) {
+      logEl.style.whiteSpace = 'pre-line';
+      logEl.style.overflowY = 'auto';
+      logEl.style.textOverflow = 'clip';
+      logEl.style.maxHeight = '86px';
+      logEl.textContent = visibleEntries.join('\n');
+      logEl.scrollTop = logEl.scrollHeight;
+    } else {
+      const latest = visibleEntries[visibleEntries.length - 1];
+      logEl.style.whiteSpace = 'nowrap';
+      logEl.style.overflowY = 'hidden';
+      logEl.style.textOverflow = 'ellipsis';
+      logEl.style.maxHeight = '20px';
+      logEl.textContent = latest;
+      logEl.title = latest;
+    }
+    btnToggleLog.textContent = isLogExpanded ? '1L ▴' : '5L ▾';
+  }
+
+  function setLog(msg, replaceLast = false) {
+    if (!logEl) return;
+    const line = `[${formatClockNow()}] ${msg}`;
+    if (replaceLast && logHistory.length > 0) {
+      logHistory[logHistory.length - 1] = line;
+    } else {
+      logHistory.push(line);
+      if (logHistory.length > MAX_LOG_ENTRIES) {
+        logHistory = logHistory.slice(logHistory.length - MAX_LOG_ENTRIES);
+      }
+    }
+    renderLogView();
+  }
+
+  btnToggleLog.addEventListener('click', () => {
+    isLogExpanded = !isLogExpanded;
+    renderLogView();
+  });
+
+  renderLogView();
 
   // Dragging mini-dock
   (() => {
@@ -236,6 +297,7 @@
   btnPhasePlan.addEventListener('click', () => {
     workflowMode = 'plan';
     autoTurns = 0;
+    lastObservedDebounceSig = '';
     renderWorkflowModeUI();
     setLog('Mode: PLAN. Prompt berikutnya otomatis diawali [MODE: PLAN].');
   });
@@ -243,6 +305,7 @@
   btnPhaseBuild.addEventListener('click', () => {
     workflowMode = 'build';
     autoTurns = 0;
+    lastObservedDebounceSig = '';
     renderWorkflowModeUI();
     setLog('Mode: BUILD. Prompt berikutnya otomatis diawali [MODE: BUILD].');
   });
@@ -395,7 +458,8 @@
   statusIntervalId = setInterval(() => {
     if (window.location.href !== lastKnownUrl) {
       lastKnownUrl = window.location.href;
-      lastProcessedSignature = '';
+      seedExistingCommandSignature();
+      lastObservedDebounceSig = '';
     }
     refreshStatus();
   }, 4000);
@@ -403,6 +467,10 @@
   execModeSelect.addEventListener('change', (e) => {
     executionMode = e.target.value;
     autoTurns = 0;
+    lastObservedDebounceSig = '';
+    if (executionMode === 'auto') {
+      seedExistingCommandSignature();
+    }
     setLog(`Eksekusi diubah ke: ${executionMode === 'auto' ? 'Otomatis' : 'Semi-Otomatis'}.`);
   });
 
@@ -486,39 +554,164 @@ Aturan wajib:
     if (!el) return;
     el.focus();
     if (el.tagName === 'TEXTAREA') {
-      el.value = text;
+      const desc = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+      if (desc && typeof desc.set === 'function') {
+        desc.set.call(el, text);
+      } else {
+        el.value = text;
+      }
       el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
     } else {
-      el.textContent = text;
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text }));
+      let insertedViaExec = false;
+      try {
+        const sel = window.getSelection();
+        if (sel) {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          insertedViaExec = Boolean(document.execCommand('insertText', false, text));
+        }
+      } catch {
+        insertedViaExec = false;
+      }
+
+      if (!insertedViaExec) {
+        el.textContent = text;
+        el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
+      }
     }
   }
 
-  function insertTextToChatInput(text, shouldAutoSend = false) {
-    const inputEl = findChatInputElement();
-    if (!inputEl) return false;
+  function findSendButton(inputEl) {
+    const scopeRoot = inputEl?.closest?.('form, [class*="input"], [class*="composer"], [class*="prompt"]') || document;
+    const buttons = Array.from(scopeRoot.querySelectorAll('button, [role="button"]'))
+      .filter((btn) => {
+        if (btn.closest('#ai-local-bridge-panel')) return false;
+        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+        const rect = btn.getBoundingClientRect();
+        return rect.width > 12 && rect.height > 12;
+      });
 
-    writeInputText(inputEl, text);
+    for (const btn of buttons) {
+      const label = `${btn.getAttribute('aria-label') || ''} ${btn.innerText || ''}`.toLowerCase();
+      if (label.includes('send') || label.includes('kirim') || btn.type === 'submit') {
+        return btn;
+      }
+    }
+    return null;
+  }
+
+  function dispatchEnterSequence(inputEl) {
+    const opts = {
+      key: 'Enter',
+      code: 'Enter',
+      keyCode: 13,
+      which: 13,
+      bubbles: true,
+      cancelable: true
+    };
+    inputEl.dispatchEvent(new KeyboardEvent('keydown', opts));
+    inputEl.dispatchEvent(new KeyboardEvent('keypress', opts));
+    inputEl.dispatchEvent(new KeyboardEvent('keyup', opts));
+  }
+
+  function triggerSubmit(inputEl, onDone = null) {
+    if (!inputEl) return false;
+    inputEl.focus();
+    dispatchEnterSequence(inputEl);
+
+    setTimeout(() => {
+      if (!isContextValid()) return;
+      const currentAfterEnter = readInputText(inputEl).trim();
+      let methodUsed = 'Enter';
+      if (currentAfterEnter.length > 0) {
+        const sendBtn = findSendButton(inputEl);
+        if (sendBtn) {
+          sendBtn.click();
+          methodUsed = 'Tombol Send';
+        } else {
+          methodUsed = 'Enter (tombol Send belum aktif)';
+        }
+      }
+      if (typeof onDone === 'function') onDone(methodUsed);
+    }, 140);
+    return true;
+  }
+
+  function attachTextAsFileToChat(text, filename, inputEl) {
+    try {
+      const file = new File([text], filename, { type: 'text/plain;charset=utf-8' });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+
+      const fileInputs = Array.from(document.querySelectorAll('input[type="file"]'))
+        .filter((inp) => !inp.closest('#ai-local-bridge-panel'));
+
+      for (const inp of fileInputs) {
+        try {
+          inp.files = dt.files;
+          inp.dispatchEvent(new Event('change', { bubbles: true }));
+          inp.dispatchEvent(new Event('input', { bubbles: true }));
+          return true;
+        } catch {
+          // Coba input berikutnya
+        }
+      }
+
+      const dropTarget = inputEl?.closest?.('form, [class*="input"], [class*="composer"], main') || document.body;
+      for (const type of ['dragenter', 'dragover', 'drop']) {
+        const ev = new DragEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer: dt
+        });
+        dropTarget.dispatchEvent(ev);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function insertTextToChatInput(text, shouldAutoSend = false, meta = {}, onStatus = null) {
+    const inputEl = findChatInputElement();
+    if (!inputEl) return { ok: false, mode: 'none' };
+
+    let payloadToWrite = text;
+    let deliveryMode = 'inline';
+
+    if (text.length > MAX_INLINE_CHARS) {
+      const safeName = (meta.filename || 'bridge-output.txt').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const attached = attachTextAsFileToChat(text, safeName, inputEl);
+      if (attached) {
+        deliveryMode = 'file';
+        payloadToWrite = meta.note || `Lampiran hasil bridge: ${safeName} (${text.length} karakter).`;
+      } else {
+        deliveryMode = 'truncated';
+        payloadToWrite = text.slice(0, MAX_INLINE_CHARS) + `\n... [Terpotong otomatis: ${text.length - MAX_INLINE_CHARS} karakter tersisa. Gunakan startLine & limit pada read_file.]`;
+      }
+    }
+
+    writeInputText(inputEl, payloadToWrite);
+    if (typeof onStatus === 'function') onStatus('filled', deliveryMode);
 
     if (shouldAutoSend) {
       isInternalSubmitting = true;
       setTimeout(() => {
-        const enterEvent = new KeyboardEvent('keydown', {
-          key: 'Enter',
-          code: 'Enter',
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true
+        if (!isContextValid()) return;
+        if (typeof onStatus === 'function') onStatus('sending', deliveryMode);
+        triggerSubmit(inputEl, (methodUsed) => {
+          if (typeof onStatus === 'function') onStatus('sent', deliveryMode, methodUsed);
+          setTimeout(() => {
+            isInternalSubmitting = false;
+          }, 300);
         });
-        inputEl.dispatchEvent(enterEvent);
-        setTimeout(() => {
-          isInternalSubmitting = false;
-        }, 150);
       }, 250);
     }
 
-    return true;
+    return { ok: true, mode: deliveryMode };
   }
 
   function ensureModePrefixOnInput() {
@@ -573,8 +766,8 @@ Aturan wajib:
       return;
     }
     const briefText = buildSessionBrief();
-    const inserted = insertTextToChatInput(briefText, false);
-    if (inserted) {
+    const inserted = insertTextToChatInput(briefText, false, { filename: 'bridge-contract.txt' });
+    if (inserted.ok) {
       setLog('Kontrak dual-mode diisikan ke kotak chat. Kirim sekali untuk memulai.');
     } else {
       const copied = await copyToClipboard(briefText);
@@ -665,13 +858,57 @@ Aturan wajib:
     return null;
   }
 
-  function deliverResultText(formattedResult, shouldAutoSend) {
-    const inserted = insertTextToChatInput(formattedResult, shouldAutoSend);
-    if (inserted) {
-      setLog(shouldAutoSend ? 'Hasil dikirim otomatis ke chat.' : 'Hasil diisikan ke kotak chat.');
-    } else {
+  function seedExistingCommandSignature() {
+    try {
+      const existingCmd = extractLatestCommand();
+      if (existingCmd) {
+        lastProcessedSignature = JSON.stringify(existingCmd);
+        lastObservedDebounceSig = lastProcessedSignature;
+      }
+    } catch {
+      // Abaikan jika blok JSON pada riwayat belum valid
+    }
+  }
+
+  function describeDelivery(mode, shouldAutoSend, stage, methodUsed = '') {
+    if (stage === 'filled') {
+      if (mode === 'file') return 'Lampiran file disiapkan ke chat.';
+      if (mode === 'truncated') return 'Hasil terpotong diisikan ke kotak chat.';
+      return 'Hasil diisikan ke kotak chat.';
+    }
+    if (stage === 'sending') {
+      return mode === 'file'
+        ? 'Mengirim lampiran otomatis ke chat...'
+        : 'Mengirim hasil otomatis ke chat...';
+    }
+    if (stage === 'sent') {
+      const via = methodUsed ? ` (${methodUsed})` : '';
+      if (mode === 'file') return `Lampiran terkirim otomatis${via}.`;
+      if (mode === 'truncated') return `Hasil terpotong terkirim otomatis${via}.`;
+      return `Hasil dikirim otomatis ke chat${via}.`;
+    }
+    return 'Hasil diproses.';
+  }
+
+  function deliverResultText(formattedResult, shouldAutoSend, meta = {}) {
+    const res = insertTextToChatInput(formattedResult, shouldAutoSend, meta, (stage, mode, methodUsed) => {
+      if (stage === 'filled') {
+        setLog(describeDelivery(mode, shouldAutoSend, 'filled'));
+      } else if (stage === 'sending') {
+        setLog(describeDelivery(mode, shouldAutoSend, 'sending'));
+      } else if (stage === 'sent') {
+        setLog(describeDelivery(mode, shouldAutoSend, 'sent', methodUsed));
+      }
+    });
+
+    if (!res.ok) {
       copyToClipboard(formattedResult);
       setLog('Input chat tidak terdeteksi; hasil disalin ke clipboard.');
+      return;
+    }
+
+    if (!shouldAutoSend) {
+      setLog(describeDelivery(res.mode, false, 'filled'));
     }
   }
 
@@ -699,6 +936,13 @@ Aturan wajib:
       return;
     }
 
+    const activeExecMode = execModeSelect?.value || executionMode;
+    executionMode = activeExecMode;
+    const willAutoSend = activeExecMode === 'auto' && autoTurns < MAX_AUTO_TURNS;
+    const nextTurnLabel = willAutoSend ? ` [turn ${autoTurns + 1}/${MAX_AUTO_TURNS}]` : '';
+
+    setLog(`Menjalankan ${cmdPayload.action}${cmdPayload.filepath ? ` (${cmdPayload.filepath})` : ''}...${nextTurnLabel}`);
+
     const target = getActiveTargetSpec();
     sendBridgeMessage({
       type: 'BRIDGE_REQUEST',
@@ -710,18 +954,19 @@ Aturan wajib:
       if (!res || !res.ok) {
         const errMsg = res?.data?.error || res?.error || 'Gagal menjalankan perintah.';
         setLog(`Error: ${errMsg}`);
-        deliverResultText(`[Bridge Error]: ${errMsg}`, false);
+        deliverResultText(`[Bridge Error]: ${errMsg}`, false, { filename: 'bridge-error.txt' });
         return;
       }
 
       const formatted = `[Hasil Bridge - ${cmdPayload.action}]:\n\`\`\`json\n${JSON.stringify(res.data.result, null, 2)}\n\`\`\``;
-      setLog(`Sukses: ${cmdPayload.action} ${cmdPayload.filepath || ''}`);
+      const fileSlug = (cmdPayload.filepath || cmdPayload.action || 'bridge-result').replace(/[^a-zA-Z0-9._-]/g, '_');
+      const meta = { filename: `${fileSlug}.txt` };
 
-      if (executionMode === 'auto' && autoTurns < MAX_AUTO_TURNS) {
+      if (activeExecMode === 'auto' && autoTurns < MAX_AUTO_TURNS) {
         autoTurns += 1;
-        deliverResultText(formatted, true);
+        deliverResultText(formatted, true, meta);
       } else {
-        deliverResultText(formatted, false);
+        deliverResultText(formatted, false, meta);
       }
     });
   }
@@ -740,7 +985,7 @@ Aturan wajib:
     pendingDeleteCommand = null;
     confirmBox.style.display = 'none';
     setLog(`Penghapusan "${cancelledFile}" dibatalkan.`);
-    deliverResultText(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false);
+    deliverResultText(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false, { filename: 'bridge-info.txt' });
   });
 
   document.getElementById('btn-run-now').addEventListener('click', () => {
@@ -771,6 +1016,8 @@ Aturan wajib:
     }
   });
 
+  setTimeout(seedExistingCommandSignature, 600);
+
   const observer = new MutationObserver(() => {
     if (!isContextValid()) {
       observer.disconnect();
@@ -779,15 +1026,23 @@ Aturan wajib:
     }
     if (window.location.href !== lastKnownUrl) {
       lastKnownUrl = window.location.href;
-      lastProcessedSignature = '';
+      seedExistingCommandSignature();
+      lastObservedDebounceSig = '';
       refreshStatus();
     }
-    if (workflowMode !== 'build' || executionMode !== 'auto') return;
+    const activeExecMode = execModeSelect?.value || executionMode;
+    executionMode = activeExecMode;
+    if (workflowMode !== 'build' || activeExecMode !== 'auto') return;
     try {
       const cmd = extractLatestCommand();
       if (!cmd) return;
       const sig = JSON.stringify(cmd);
       if (sig === lastProcessedSignature) return;
+
+      if (sig !== lastObservedDebounceSig) {
+        lastObservedDebounceSig = sig;
+        setLog(`Jeda terdeteksi pada ${cmd.action}; menunggu 1.5s stabil...`);
+      }
 
       clearTimeout(window.__bridgeAutoTimer);
       window.__bridgeAutoTimer = setTimeout(() => {
@@ -797,6 +1052,7 @@ Aturan wajib:
         const latestSig = JSON.stringify(latestCmd);
         if (latestSig === lastProcessedSignature) return;
         lastProcessedSignature = latestSig;
+        lastObservedDebounceSig = '';
         executeCommandPayload(latestCmd);
       }, 1500);
     } catch {
