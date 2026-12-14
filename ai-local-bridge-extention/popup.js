@@ -2,6 +2,7 @@ const tabStatusEl = document.getElementById('tab-status');
 const chatUrlEl = document.getElementById('chat-url');
 const bindingInfoEl = document.getElementById('binding-info');
 const serverSelectEl = document.getElementById('server-select');
+const btnActivateEl = document.getElementById('btn-activate');
 const logEl = document.getElementById('popup-log');
 const importFileEl = document.getElementById('import-file');
 
@@ -39,12 +40,23 @@ function renderState(data) {
 
   chatUrlEl.textContent = context?.chatUrl || currentTab?.url || '-';
 
-  if (binding || tabState?.activated) {
+  const isDockActive = Boolean(binding || tabState?.activated);
+  if (isDockActive) {
     tabStatusEl.textContent = binding ? 'Terikat pada URL ini' : 'Aktif sementara di URL ini';
     tabStatusEl.className = 'status-ok';
   } else {
     tabStatusEl.textContent = 'URL belum terikat';
     tabStatusEl.className = 'status-warn';
+  }
+
+  if (btnActivateEl) {
+    if (isDockActive) {
+      btnActivateEl.disabled = true;
+      btnActivateEl.textContent = binding ? 'Terikat & Aktif' : 'Tab Aktif';
+    } else {
+      btnActivateEl.disabled = false;
+      btnActivateEl.textContent = 'Aktifkan Tab';
+    }
   }
 
   if (mismatch && binding) {
@@ -148,7 +160,7 @@ function getSelectedServer() {
   return found || null;
 }
 
-document.getElementById('btn-activate').addEventListener('click', async () => {
+btnActivateEl.addEventListener('click', async () => {
   if (!currentTab?.id) return;
   setLog('Mengaktifkan bridge di tab ini...');
   const res = await sendBg({

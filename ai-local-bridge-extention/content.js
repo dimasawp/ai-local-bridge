@@ -11,6 +11,7 @@
   let isContextVerifiedForCurrentUrl = false;
   let workflowMode = 'plan'; // 'plan' | 'build'
   let executionMode = 'semi'; // 'semi' | 'auto'
+  const READ_ONLY_ACTIONS = new Set(['get_info', 'list_files', 'read_file']);
   let autoPrefixEnabled = true;
   let autoTurns = 0;
   const MAX_AUTO_TURNS = Infinity;
@@ -153,26 +154,30 @@
   panel.id = 'ai-local-bridge-panel';
   panel.style.cssText = `
     position: fixed; bottom: 18px; right: 18px; z-index: 2147483647;
-    width: 300px; background: #14171f; color: #f3f4f6;
+    width: 308px; max-height: calc(100vh - 24px); background: #14171f; color: #f3f4f6;
     border: 1px solid #2d3343; border-radius: 10px;
     padding: 10px 12px; font-family: system-ui, -apple-system, sans-serif;
     font-size: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.45);
     display: flex; flex-direction: column; gap: 8px; pointer-events: auto;
+    box-sizing: border-box;
   `;
 
   panel.innerHTML = `
-    <div id="bridge-drag-header" style="display:flex; justify-content:space-between; align-items:center; gap:6px; cursor:grab; user-select:none;">
-      <div style="display:flex; align-items:center; gap:6px; min-width:0;">
-        <span id="bridge-status" style="font-weight:700; color:#f59e0b; white-space:nowrap;">● Checking...</span>
-        <span id="bridge-scope" style="font-size:10px; color:#9ca3af; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
+    <div style="display:flex; flex-direction:column; gap:5px; padding-bottom:6px; border-bottom:1px solid #232938;">
+      <div id="bridge-drag-header" style="display:flex; justify-content:space-between; align-items:center; gap:6px; cursor:grab; user-select:none;">
+        <span id="bridge-dock-badge" style="font-size:10px; font-weight:700; padding:2px 7px; border-radius:4px; background:#273043; color:#e2e8f0; border:1px solid #3b465e; white-space:nowrap;">Bridge Dock</span>
+        <div style="display:flex; align-items:center; gap:4px;">
+          <span id="bridge-mini-badge" style="font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#1d4ed8; color:#fff;">PLAN</span>
+          <button id="btn-toggle-collapse" type="button" title="Collapse / Expand" style="cursor:pointer; background:#1f2534; color:#e5e7eb; border:1px solid #374151; border-radius:4px; padding:1px 6px; font-size:11px; line-height:1.4;">_</button>
+        </div>
       </div>
-      <div style="display:flex; align-items:center; gap:4px;">
-        <span id="bridge-mini-badge" style="font-size:10px; font-weight:700; padding:1px 6px; border-radius:4px; background:#1d4ed8; color:#fff;">PLAN</span>
-        <button id="btn-toggle-collapse" type="button" title="Collapse / Expand" style="cursor:pointer; background:#1f2534; color:#e5e7eb; border:1px solid #374151; border-radius:4px; padding:1px 6px; font-size:11px; line-height:1.4;">_</button>
+      <div style="display:flex; justify-content:flex-start; align-items:center; gap:6px; min-width:0;">
+        <span id="bridge-status" style="font-weight:700; font-size:11px; color:#f59e0b; white-space:nowrap; flex-shrink:0;">● Checking...</span>
+        <span id="bridge-scope" style="font-size:10px; color:#9ca3af; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></span>
       </div>
     </div>
 
-    <div id="bridge-body" style="display:flex; flex-direction:column; gap:8px;">
+    <div id="bridge-body" style="display:flex; flex-direction:column; gap:8px; overflow-y:auto; min-height:0;">
       <div id="bridge-alert-bar" style="display:none; background:#2a191c; border:1px solid #ef4444; border-radius:6px; padding:6px 8px; font-size:11px; color:#fecaca; line-height:1.35;"></div>
 
       <div style="display:flex; flex-direction:column; gap:5px; background:#1b202c; padding:7px; border-radius:6px; border:1px solid #272f41;">
@@ -260,6 +265,46 @@
   const confirmBox = document.getElementById('bridge-confirm-box');
   const confirmText = document.getElementById('bridge-confirm-text');
 
+  function clampPanelToViewport() {
+    if (!panel || !panel.isConnected) return;
+    const margin = 12;
+    const availH = Math.max(120, window.innerHeight - margin * 2);
+    panel.style.maxHeight = `${availH}px`;
+
+    const rect = panel.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+
+    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin);
+    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin);
+
+    if (panel.style.top && panel.style.top !== 'auto') {
+      const curTop = parseFloat(panel.style.top);
+      const clampedTop = Number.isFinite(curTop) ? Math.min(maxTop, Math.max(margin, curTop)) : maxTop;
+      panel.style.top = `${clampedTop}px`;
+      panel.style.bottom = 'auto';
+    } else if (rect.top < margin || rect.bottom > window.innerHeight - margin) {
+      panel.style.top = `${maxTop}px`;
+      panel.style.bottom = 'auto';
+    }
+
+    if (panel.style.left && panel.style.left !== 'auto') {
+      const curLeft = parseFloat(panel.style.left);
+      const clampedLeft = Number.isFinite(curLeft) ? Math.min(maxLeft, Math.max(margin, curLeft)) : maxLeft;
+      panel.style.left = `${clampedLeft}px`;
+      panel.style.right = 'auto';
+    }
+  }
+
+  addTrackedListener(window, 'resize', () => {
+    if (!isContextValid()) return;
+    clampPanelToViewport();
+  });
+
+  function getEffectiveExecutionMode() {
+    if (workflowMode === 'plan') return 'auto';
+    return execModeSelect?.value || executionMode;
+  }
+
   function isCurrentUrlBoundOrActivated() {
     const normCurrent = normalizeComparableUrl(window.location.href);
     if (!normCurrent) return false;
@@ -284,6 +329,7 @@
     if (!panel.isConnected || !document.getElementById('ai-local-bridge-panel')) {
       document.body.appendChild(panel);
     }
+    clampPanelToViewport();
   }
 
   function formatClockNow() {
@@ -316,6 +362,7 @@
       logEl.title = latest;
     }
     btnToggleLog.textContent = isLogExpanded ? '1L ▴' : '5L ▾';
+    requestAnimationFrame(clampPanelToViewport);
   }
 
   function setLog(msg, replaceLast = false) {
@@ -366,10 +413,10 @@
       if (!dragging) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
-      const maxX = Math.max(8, window.innerWidth - panel.offsetWidth - 8);
-      const maxY = Math.max(8, window.innerHeight - panel.offsetHeight - 8);
-      panel.style.left = `${Math.min(maxX, Math.max(8, origLeft + dx))}px`;
-      panel.style.top = `${Math.min(maxY, Math.max(8, origTop + dy))}px`;
+      const maxX = Math.max(12, window.innerWidth - panel.offsetWidth - 12);
+      const maxY = Math.max(12, window.innerHeight - panel.offsetHeight - 12);
+      panel.style.left = `${Math.min(maxX, Math.max(12, origLeft + dx))}px`;
+      panel.style.top = `${Math.min(maxY, Math.max(12, origTop + dy))}px`;
     });
 
     addTrackedListener(window, 'mouseup', () => {
@@ -387,9 +434,10 @@
       btnCollapseEl.textContent = '+';
     } else {
       bodyEl.style.display = 'flex';
-      panel.style.width = '300px';
+      panel.style.width = '308px';
       btnCollapseEl.textContent = '_';
     }
+    requestAnimationFrame(clampPanelToViewport);
   }
 
   addTrackedListener(btnCollapseEl, 'click', () => {
@@ -414,6 +462,7 @@
 
     buildOptsEl.style.display = isBuild ? 'flex' : 'none';
     buildActionsEl.style.display = isBuild ? 'flex' : 'none';
+    requestAnimationFrame(clampPanelToViewport);
   }
 
   addTrackedListener(btnPhasePlan, 'click', () => {
@@ -423,7 +472,7 @@
     resetLoopGuard();
     lastObservedDebounceSig = '';
     renderWorkflowModeUI();
-    setLog('Mode: PLAN. Prompt berikutnya otomatis diawali [MODE: PLAN].');
+    setLog('Mode: PLAN (Read-Only, Otomatis). Hanya aksi baca yang diizinkan.');
   });
 
   addTrackedListener(btnPhaseBuild, 'click', () => {
@@ -523,6 +572,7 @@
       scopeEl.textContent = binding.projectId;
       alertBarEl.style.display = 'block';
       alertBarEl.textContent = `Binding chat (${binding.projectId}) tidak cocok dengan server aktif. Atur lewat ikon ekstensi.`;
+      requestAnimationFrame(clampPanelToViewport);
       return;
     }
 
@@ -531,6 +581,7 @@
       statusEl.style.color = '#34d399';
       scopeEl.textContent = `${matched.projectName} :${matched.port}`;
       scopeEl.title = `${matched.projectId} | ${matched.projectRoot || ''}`;
+      requestAnimationFrame(clampPanelToViewport);
       return;
     }
 
@@ -543,6 +594,7 @@
       alertBarEl.style.background = '#2a2214';
       alertBarEl.style.color = '#fde68a';
       alertBarEl.textContent = `Server untuk ${binding.projectId} belum aktif.`;
+      requestAnimationFrame(clampPanelToViewport);
       return;
     }
 
@@ -557,6 +609,7 @@
       statusEl.textContent = '● Ready';
       statusEl.style.color = '#60a5fa';
     }
+    requestAnimationFrame(clampPanelToViewport);
   }
 
   function handleUrlChangeIfAny() {
@@ -743,24 +796,25 @@ Kamu terhubung dengan Local Project Bridge untuk projek target: "${projectLabel}
 Hanya rujuk dan operasikan file pada projek target ini; jangan mencampuradukkan konteks projek lain.
 
 Dalam percakapan ini, pengguna akan berganti fase menggunakan penanda di awal pesan:
-1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. DILARANG menulis blok kode \`\`\`bridge maupun melakukan mutasi/penghapusan file.
+1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. Akses bridge terbatas READ-ONLY saja (hanya aksi \`get_info\`, \`list_files\`, \`read_file\`, otomatis dieksekusi untuk inspeksi proyek); DILARANG melakukan mutasi/penghapusan file (\`write_file\`, \`delete_file\`).
 2. \`[MODE: BUILD]\` -> Fokus pada eksekusi ke folder projek. Untuk menjalankan aksi file, tulis TEPAT SATU blok kode dengan bahasa \`bridge\` berisi JSON valid:
 
 \`\`\`bridge
 {"action": "list_files"}
 \`\`\`
 
-Aksi yang tersedia pada \`[MODE: BUILD]\`:
-- \`"list_files"\` -> tanpa field tambahan
-- \`"read_file"\` -> sertakan \`"filepath"\` (path relatif dari root projek)
-- \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (isi file lengkap sebagai string JSON valid)
-- \`"delete_file"\` -> sertakan \`"filepath"\` (memerlukan konfirmasi pengguna)
+Aksi yang tersedia:
+- \`"get_info"\` -> info server & projek (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
+- \`"list_files"\` -> tanpa field tambahan (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
+- \`"read_file"\` -> sertakan \`"filepath"\` (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
+- \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (HANYA di \`[MODE: BUILD]\`)
+- \`"delete_file"\` -> sertakan \`"filepath"\` (HANYA di \`[MODE: BUILD]\`, memerlukan konfirmasi pengguna)
 
 Aturan wajib:
 - Selalu panggil \`"list_files"\` dan \`"read_file"\` pada file terkait terlebih dahulu sebelum mengubah isi file.
 - Edit hanya file yang relevan pada folder yang sudah berisi file; susun struktur file yang sesuai pada folder kosong.
 - Jelaskan rencana dan alasan sebelum memindah atau menghapus file.
-- Jika pesan diawali \`[MODE: PLAN]\`, patuhi larangan mengeluarkan blok \`\`\`bridge meskipun sebelumnya berada di \`[MODE: BUILD]\`.`;
+- Pada \`[MODE: PLAN]\`, jika perlu mengecek struktur atau isi file, boleh menggunakan aksi read-only (\`get_info\`, \`list_files\`, \`read_file\`), tetapi DILARANG keras menggunakan \`write_file\` atau \`delete_file\`.`;
   }
 
   function findChatInputElement() {
@@ -1286,8 +1340,9 @@ Aturan wajib:
       cleanupInvalidContext();
       return;
     }
-    if (workflowMode !== 'build') {
-      setLog('Mode saat ini Plan: pindah ke mode Build untuk menjalankan perintah file.');
+    const actionName = cmdPayload?.action || '';
+    if (workflowMode !== 'build' && !READ_ONLY_ACTIONS.has(actionName)) {
+      setLog(`Diblokir di mode PLAN: aksi "${actionName}" mutatif. Hanya get_info, list_files, read_file yang diizinkan.`);
       return;
     }
 
@@ -1309,8 +1364,10 @@ Aturan wajib:
       return;
     }
 
-    const activeExecMode = execModeSelect?.value || executionMode;
-    executionMode = activeExecMode;
+    const activeExecMode = getEffectiveExecutionMode();
+    if (workflowMode === 'build') {
+      executionMode = activeExecMode;
+    }
 
     const loopKey = buildCommandLoopKey(cmdPayload);
     if (loopKey && loopKey === lastExecutedCommandKey) {
@@ -1423,12 +1480,15 @@ Aturan wajib:
         return;
       }
       ensurePanelMounted();
-      const activeExecMode = execModeSelect?.value || executionMode;
-      executionMode = activeExecMode;
-      if (workflowMode !== 'build' || activeExecMode !== 'auto') return;
+      const activeExecMode = getEffectiveExecutionMode();
+      if (workflowMode === 'build') {
+        executionMode = activeExecMode;
+      }
+      if (activeExecMode !== 'auto') return;
       try {
         const cmd = extractLatestCommand();
         if (!cmd) return;
+        if (workflowMode !== 'build' && !READ_ONLY_ACTIONS.has(cmd.action)) return;
         const sig = JSON.stringify(cmd);
         if (sig === lastProcessedSignature) return;
 
@@ -1445,6 +1505,7 @@ Aturan wajib:
           }
           const latestCmd = extractLatestCommand();
           if (!latestCmd) return;
+          if (workflowMode !== 'build' && !READ_ONLY_ACTIONS.has(latestCmd.action)) return;
           const latestSig = JSON.stringify(latestCmd);
           if (latestSig === lastProcessedSignature) return;
           lastProcessedSignature = latestSig;
