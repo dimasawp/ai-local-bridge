@@ -254,6 +254,25 @@ async function activateTabBridge(tabId) {
   return { tabState, context: ctx };
 }
 
+async function reinjectBoundTabs() {
+  const { urlBindings } = await getBindingsData();
+  const boundUrls = Object.keys(urlBindings || {});
+  if (boundUrls.length === 0) return;
+
+  const tabs = await chrome.tabs.query({});
+  for (const tab of tabs) {
+    if (!tab?.id || !tab?.url) continue;
+    const normalizedUrl = normalizeChatUrl(tab.url);
+    if (!normalizedUrl || !urlBindings[normalizedUrl]) continue;
+
+    try {
+      await activateTabBridge(tab.id);
+    } catch {
+      // Abaikan tab yang tidak dapat di-inject (misal chrome:// atau sedang tertutup)
+    }
+  }
+}
+
 async function sendBridgeHttpRequest({ port, path = '', method = 'POST', payload = {}, expectedProjectId = null }) {
   const servers = await discoverServers(port);
   let targetServer = null;
@@ -317,6 +336,31 @@ async function sendBridgeHttpRequest({ port, path = '', method = 'POST', payload
     };
   }
 }
+
+chrome.runtime.onInstalled.addListener(() => {
+  reinjectBoundTabs().catch(() => {});
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  reinjectBoundTabs().catch(() => {});
+});
+
+chrome.tabs.onActivated.addListener(async (activeInfo) => {
+  if (!activeInfo || typeof activeInfo.tabId !== 'number') return;
+  try {
+    const tab = await chrome.tabs.get(activeInfo.tabId);
+    if (!tab?.id || !tab?.url) return;
+    const normalizedUrl = normalizeChatUrl(tab.url);
+    if (!normalizedUrl) return;
+    const { urlBindings } = await getBindingsData();
+    if (!urlBindings[normalizedUrl]) return;
+    const state = await getTabState(tab.id);
+    if (state.activated) return;
+    await activateTabBridge(tab.id);
+  } catch {
+    // Abaikan tab non-host atau tertutup
+  }
+});
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   const map = await readTabStateMap();
