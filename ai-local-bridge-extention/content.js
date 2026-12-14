@@ -11,7 +11,10 @@
   let executionMode = 'semi'; // 'semi' | 'auto'
   let autoPrefixEnabled = true;
   let autoTurns = 0;
-  const MAX_AUTO_TURNS = 6;
+  const MAX_AUTO_TURNS = Infinity;
+  const MAX_REPEATED_IDENTICAL_COMMANDS = 3;
+  let lastExecutedCommandKey = '';
+  let repeatedCommandCount = 0;
   const MAX_INLINE_CHARS = 14000;
   const MAX_LOG_ENTRIES = 5;
   let logHistory = [];
@@ -37,6 +40,22 @@
     selectedProjectId: null,
     selectedPort: null
   };
+
+  function resetLoopGuard() {
+    lastExecutedCommandKey = '';
+    repeatedCommandCount = 0;
+  }
+
+  function buildCommandLoopKey(cmdPayload) {
+    if (!cmdPayload || typeof cmdPayload !== 'object') return '';
+    return JSON.stringify({
+      action: cmdPayload.action || '',
+      filepath: cmdPayload.filepath || '',
+      startLine: cmdPayload.startLine ?? null,
+      limit: cmdPayload.limit ?? null,
+      content: cmdPayload.content ?? null
+    });
+  }
 
   function isContextValid() {
     try {
@@ -297,6 +316,7 @@
   btnPhasePlan.addEventListener('click', () => {
     workflowMode = 'plan';
     autoTurns = 0;
+    resetLoopGuard();
     lastObservedDebounceSig = '';
     renderWorkflowModeUI();
     setLog('Mode: PLAN. Prompt berikutnya otomatis diawali [MODE: PLAN].');
@@ -305,6 +325,7 @@
   btnPhaseBuild.addEventListener('click', () => {
     workflowMode = 'build';
     autoTurns = 0;
+    resetLoopGuard();
     lastObservedDebounceSig = '';
     renderWorkflowModeUI();
     setLog('Mode: BUILD. Prompt berikutnya otomatis diawali [MODE: BUILD].');
@@ -417,11 +438,6 @@
     } else if (servers.length > 1) {
       statusEl.textContent = `● ${servers.length} Servers`;
       statusEl.style.color = '#fbbf24';
-      alertBarEl.style.display = 'block';
-      alertBarEl.style.borderColor = '#f59e0b';
-      alertBarEl.style.background = '#2a2214';
-      alertBarEl.style.color = '#fde68a';
-      alertBarEl.textContent = `${servers.length} server aktif. Pilih & bind projek via ikon ekstensi.`;
     } else {
       statusEl.textContent = '● Ready';
       statusEl.style.color = '#60a5fa';
@@ -459,6 +475,7 @@
     if (window.location.href !== lastKnownUrl) {
       lastKnownUrl = window.location.href;
       seedExistingCommandSignature();
+      resetLoopGuard();
       lastObservedDebounceSig = '';
     }
     refreshStatus();
@@ -467,6 +484,7 @@
   execModeSelect.addEventListener('change', (e) => {
     executionMode = e.target.value;
     autoTurns = 0;
+    resetLoopGuard();
     lastObservedDebounceSig = '';
     if (executionMode === 'auto') {
       seedExistingCommandSignature();
@@ -584,22 +602,88 @@ Aturan wajib:
     }
   }
 
-  function findSendButton(inputEl) {
-    const scopeRoot = inputEl?.closest?.('form, [class*="input"], [class*="composer"], [class*="prompt"]') || document;
-    const buttons = Array.from(scopeRoot.querySelectorAll('button, [role="button"]'))
-      .filter((btn) => {
-        if (btn.closest('#ai-local-bridge-panel')) return false;
-        if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
-        const rect = btn.getBoundingClientRect();
-        return rect.width > 12 && rect.height > 12;
-      });
+  function isElementInteractableButton(btn) {
+    if (!btn || btn.closest('#ai-local-bridge-panel')) return false;
+    if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return false;
+    const rect = btn.getBoundingClientRect();
+    if (rect.width <= 12 || rect.height <= 12) return false;
+    const style = window.getComputedStyle(btn);
+    if (!style || style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) {
+      return false;
+    }
+    return true;
+  }
 
-    for (const btn of buttons) {
-      const label = `${btn.getAttribute('aria-label') || ''} ${btn.innerText || ''}`.toLowerCase();
-      if (label.includes('send') || label.includes('kirim') || btn.type === 'submit') {
-        return btn;
+  function scoreSendButtonCandidate(btn, inputEl) {
+    const ariaLabel = (btn.getAttribute('aria-label') || '').toLowerCase();
+    const testId = (btn.getAttribute('data-testid') || '').toLowerCase();
+    const titleAttr = (btn.getAttribute('title') || '').toLowerCase();
+    const textLabel = (btn.innerText || '').toLowerCase();
+    const combined = `${ariaLabel} ${testId} ${titleAttr} ${textLabel}`;
+
+    if (
+      combined.includes('stop') ||
+      combined.includes('cancel') ||
+      combined.includes('mic') ||
+      combined.includes('voice') ||
+      combined.includes('attach') ||
+      combined.includes('upload') ||
+      combined.includes('image')
+    ) {
+      return -1;
+    }
+
+    let score = 0;
+    if (ariaLabel.includes('send') || ariaLabel.includes('kirim')) score += 60;
+    if (testId.includes('send')) score += 55;
+    if (titleAttr.includes('send') || titleAttr.includes('kirim')) score += 45;
+    if (btn.type === 'submit') score += 35;
+    if (textLabel.trim() === 'send' || textLabel.trim() === 'kirim') score += 40;
+
+    const svgHints = Array.from(btn.querySelectorAll('svg, path, use, mat-icon'))
+      .map((node) => `${node.getAttribute('data-testid') || ''} ${node.getAttribute('aria-label') || ''} ${node.textContent || ''}`.toLowerCase())
+      .join(' ');
+    if (svgHints.includes('send') || svgHints.includes('arrow-up') || svgHints.includes('paper-plane')) {
+      score += 25;
+    }
+
+    if (score === 0) return -1;
+
+    if (inputEl) {
+      const inRect = inputEl.getBoundingClientRect();
+      const btnRect = btn.getBoundingClientRect();
+      const dx = Math.abs(btnRect.left - inRect.left);
+      const dy = Math.abs(btnRect.top - inRect.top);
+      if (dx < 900 && dy < 260) {
+        score += 20;
       }
     }
+
+    return score;
+  }
+
+  function findSendButton(inputEl) {
+    const localScope = inputEl?.closest?.('form, [class*="input"], [class*="composer"], [class*="prompt"]');
+    const scopes = localScope ? [localScope, document] : [document];
+
+    for (const scope of scopes) {
+      const candidates = Array.from(scope.querySelectorAll('button, [role="button"]'))
+        .filter((btn) => isElementInteractableButton(btn));
+
+      let bestBtn = null;
+      let bestScore = -1;
+      for (const btn of candidates) {
+        const s = scoreSendButtonCandidate(btn, inputEl);
+        if (s > bestScore) {
+          bestScore = s;
+          bestBtn = btn;
+        }
+      }
+      if (bestBtn && bestScore >= 25) {
+        return bestBtn;
+      }
+    }
+
     return null;
   }
 
@@ -617,6 +701,22 @@ Aturan wajib:
     inputEl.dispatchEvent(new KeyboardEvent('keyup', opts));
   }
 
+  function clickSendButtonSafely(sendBtn) {
+    if (!sendBtn) return false;
+    try {
+      sendBtn.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }));
+    } catch {
+      // Abaikan jika PointerEvent tidak didukung
+    }
+    try {
+      sendBtn.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    } catch {
+      // Abaikan
+    }
+    sendBtn.click();
+    return true;
+  }
+
   function triggerSubmit(inputEl, onDone = null) {
     if (!inputEl) return false;
     inputEl.focus();
@@ -624,19 +724,35 @@ Aturan wajib:
 
     setTimeout(() => {
       if (!isContextValid()) return;
-      const currentAfterEnter = readInputText(inputEl).trim();
-      let methodUsed = 'Enter';
-      if (currentAfterEnter.length > 0) {
-        const sendBtn = findSendButton(inputEl);
-        if (sendBtn) {
-          sendBtn.click();
-          methodUsed = 'Tombol Send';
-        } else {
-          methodUsed = 'Enter (tombol Send belum aktif)';
-        }
+      const afterFirstEnter = readInputText(inputEl).trim();
+      if (afterFirstEnter.length === 0) {
+        if (typeof onDone === 'function') onDone('Enter');
+        return;
       }
-      if (typeof onDone === 'function') onDone(methodUsed);
-    }, 140);
+
+      const sendBtnImmediate = findSendButton(inputEl);
+      if (sendBtnImmediate && clickSendButtonSafely(sendBtnImmediate)) {
+        if (typeof onDone === 'function') onDone('Tombol Send');
+        return;
+      }
+
+      setTimeout(() => {
+        if (!isContextValid()) return;
+        const afterRetryWait = readInputText(inputEl).trim();
+        if (afterRetryWait.length === 0) {
+          if (typeof onDone === 'function') onDone('Enter (tertunda)');
+          return;
+        }
+
+        const sendBtnRetry = findSendButton(inputEl);
+        if (sendBtnRetry && clickSendButtonSafely(sendBtnRetry)) {
+          if (typeof onDone === 'function') onDone('Tombol Send (retry)');
+          return;
+        }
+
+        if (typeof onDone === 'function') onDone('Enter (tombol Send belum aktif)');
+      }, 300);
+    }, 150);
     return true;
   }
 
@@ -938,8 +1054,23 @@ Aturan wajib:
 
     const activeExecMode = execModeSelect?.value || executionMode;
     executionMode = activeExecMode;
+
+    const loopKey = buildCommandLoopKey(cmdPayload);
+    if (loopKey && loopKey === lastExecutedCommandKey) {
+      repeatedCommandCount += 1;
+    } else {
+      lastExecutedCommandKey = loopKey;
+      repeatedCommandCount = 1;
+    }
+
+    const isRepeatedLoop = activeExecMode === 'auto' && repeatedCommandCount > MAX_REPEATED_IDENTICAL_COMMANDS;
+    if (isRepeatedLoop) {
+      setLog(`Loop terdeteksi: ${cmdPayload.action}${cmdPayload.filepath ? ` (${cmdPayload.filepath})` : ''} berulang ${repeatedCommandCount}x; auto-send dihentikan.`);
+      return;
+    }
+
     const willAutoSend = activeExecMode === 'auto' && autoTurns < MAX_AUTO_TURNS;
-    const nextTurnLabel = willAutoSend ? ` [turn ${autoTurns + 1}/${MAX_AUTO_TURNS}]` : '';
+    const nextTurnLabel = willAutoSend ? ` [turn ${autoTurns + 1}]` : '';
 
     setLog(`Menjalankan ${cmdPayload.action}${cmdPayload.filepath ? ` (${cmdPayload.filepath})` : ''}...${nextTurnLabel}`);
 
@@ -996,6 +1127,7 @@ Aturan wajib:
         return;
       }
       autoTurns = 0;
+      resetLoopGuard();
       executeCommandPayload(cmd);
     } catch (e) {
       setLog(`JSON perintah tidak valid: ${e.message}`);
@@ -1027,6 +1159,7 @@ Aturan wajib:
     if (window.location.href !== lastKnownUrl) {
       lastKnownUrl = window.location.href;
       seedExistingCommandSignature();
+      resetLoopGuard();
       lastObservedDebounceSig = '';
       refreshStatus();
     }
