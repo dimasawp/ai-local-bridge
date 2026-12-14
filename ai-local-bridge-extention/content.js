@@ -1,12 +1,13 @@
 (() => {
-  if (window.__aiBridgeLoaded) {
-    if (typeof window.__aiBridgeSync === 'function') {
-      window.__aiBridgeSync();
+  if (typeof window.__aiBridgeTeardown === 'function') {
+    try {
+      window.__aiBridgeTeardown();
+    } catch {
+      // Abaikan error saat teardown instance sebelumnya
     }
-    return;
   }
-  window.__aiBridgeLoaded = true;
 
+  let isTornDown = false;
   let workflowMode = 'plan'; // 'plan' | 'build'
   let executionMode = 'semi'; // 'semi' | 'auto'
   let autoPrefixEnabled = true;
@@ -23,6 +24,7 @@
   let lastObservedDebounceSig = '';
   let pendingDeleteCommand = null;
   let statusIntervalId = null;
+  let seedTimerId = null;
   let lastKnownUrl = window.location.href;
   let isCollapsed = false;
   let isInternalSubmitting = false;
@@ -42,6 +44,24 @@
     selectedPort: null
   };
 
+  const registeredListeners = [];
+  function addTrackedListener(target, type, handler, options) {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(type, handler, options);
+    registeredListeners.push({ target, type, handler, options });
+  }
+
+  function removeTrackedListeners() {
+    while (registeredListeners.length > 0) {
+      const item = registeredListeners.pop();
+      try {
+        item.target.removeEventListener(item.type, item.handler, item.options);
+      } catch {
+        // Abaikan jika target sudah tidak ada
+      }
+    }
+  }
+
   function resetLoopGuard() {
     lastExecutedCommandKey = '';
     repeatedCommandCount = 0;
@@ -59,6 +79,7 @@
   }
 
   function isContextValid() {
+    if (isTornDown) return false;
     try {
       return Boolean(chrome && chrome.runtime && chrome.runtime.id);
     } catch {
@@ -66,12 +87,22 @@
     }
   }
 
-  function cleanupInvalidContext() {
-    autoPrefixEnabled = false;
-    executionMode = 'semi';
+  function isExtensionInvalidatedError(errMessage) {
+    if (!isContextValid()) return true;
+    if (!errMessage || typeof errMessage !== 'string') return false;
+    return /extension context invalidated/i.test(errMessage);
+  }
+
+  function cleanupInstance(removePanel = true) {
+    isTornDown = true;
+    removeTrackedListeners();
     if (statusIntervalId) {
       clearInterval(statusIntervalId);
       statusIntervalId = null;
+    }
+    if (seedTimerId) {
+      clearTimeout(seedTimerId);
+      seedTimerId = null;
     }
     if (window.__bridgeAutoTimer) {
       clearTimeout(window.__bridgeAutoTimer);
@@ -85,12 +116,23 @@
       }
       domObserver = null;
     }
-    const existing = document.getElementById('ai-local-bridge-panel');
-    if (existing) existing.remove();
+    if (removePanel) {
+      const existing = document.getElementById('ai-local-bridge-panel');
+      if (existing) existing.remove();
+    }
   }
 
-  const existingPanel = document.getElementById('ai-local-bridge-panel');
-  if (existingPanel) existingPanel.remove();
+  function cleanupInvalidContext() {
+    autoPrefixEnabled = false;
+    executionMode = 'semi';
+    cleanupInstance(true);
+  }
+
+  window.__aiBridgeTeardown = () => {
+    cleanupInstance(true);
+  };
+
+  document.querySelectorAll('#ai-local-bridge-panel').forEach((el) => el.remove());
 
   const panel = document.createElement('div');
   panel.id = 'ai-local-bridge-panel';
@@ -100,7 +142,7 @@
     border: 1px solid #2d3343; border-radius: 10px;
     padding: 10px 12px; font-family: system-ui, -apple-system, sans-serif;
     font-size: 12px; box-shadow: 0 10px 25px rgba(0,0,0,0.45);
-    display: flex; flex-direction: column; gap: 8px;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: auto;
   `;
 
   panel.innerHTML = `
@@ -181,7 +223,14 @@
     </div>
   `;
 
-  document.body.appendChild(panel);
+  function ensurePanelMounted() {
+    if (!isContextValid() || !document.body) return;
+    if (!panel.isConnected || !document.getElementById('ai-local-bridge-panel')) {
+      document.body.appendChild(panel);
+    }
+  }
+
+  ensurePanelMounted();
 
   const dragHeaderEl = document.getElementById('bridge-drag-header');
   const bodyEl = document.getElementById('bridge-body');
@@ -247,7 +296,7 @@
     renderLogView();
   }
 
-  btnToggleLog.addEventListener('click', () => {
+  addTrackedListener(btnToggleLog, 'click', () => {
     isLogExpanded = !isLogExpanded;
     renderLogView();
   });
@@ -262,7 +311,7 @@
     let origLeft = 0;
     let origTop = 0;
 
-    dragHeaderEl.addEventListener('mousedown', (e) => {
+    addTrackedListener(dragHeaderEl, 'mousedown', (e) => {
       if (e.target === btnCollapseEl) return;
       const rect = panel.getBoundingClientRect();
       dragging = true;
@@ -277,7 +326,7 @@
       dragHeaderEl.style.cursor = 'grabbing';
     });
 
-    window.addEventListener('mousemove', (e) => {
+    addTrackedListener(window, 'mousemove', (e) => {
       if (!dragging) return;
       const dx = e.clientX - startX;
       const dy = e.clientY - startY;
@@ -287,7 +336,7 @@
       panel.style.top = `${Math.min(maxY, Math.max(8, origTop + dy))}px`;
     });
 
-    window.addEventListener('mouseup', () => {
+    addTrackedListener(window, 'mouseup', () => {
       if (!dragging) return;
       dragging = false;
       dragHeaderEl.style.cursor = 'grab';
@@ -306,7 +355,7 @@
     }
   }
 
-  btnCollapseEl.addEventListener('click', () => {
+  addTrackedListener(btnCollapseEl, 'click', () => {
     isCollapsed = !isCollapsed;
     applyCollapseUI();
   });
@@ -329,7 +378,7 @@
     buildActionsEl.style.display = isBuild ? 'flex' : 'none';
   }
 
-  btnPhasePlan.addEventListener('click', () => {
+  addTrackedListener(btnPhasePlan, 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     workflowMode = 'plan';
     autoTurns = 0;
@@ -339,7 +388,7 @@
     setLog('Mode: PLAN. Prompt berikutnya otomatis diawali [MODE: PLAN].');
   });
 
-  btnPhaseBuild.addEventListener('click', () => {
+  addTrackedListener(btnPhaseBuild, 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     workflowMode = 'build';
     autoTurns = 0;
@@ -349,7 +398,7 @@
     setLog('Mode: BUILD. Prompt berikutnya otomatis diawali [MODE: BUILD].');
   });
 
-  chkAutoPrefix.addEventListener('change', (e) => {
+  addTrackedListener(chkAutoPrefix, 'change', (e) => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     autoPrefixEnabled = e.target.checked;
     setLog(autoPrefixEnabled ? 'Auto-sisipkan tag mode aktif.' : 'Auto-sisipkan tag mode dimatikan.');
@@ -394,20 +443,29 @@
     }
     try {
       chrome.runtime.sendMessage(msg, (res) => {
+        if (isTornDown) return;
         if (chrome.runtime.lastError) {
-          if (!isContextValid()) {
+          const errMsg = chrome.runtime.lastError.message || 'Runtime error';
+          if (isExtensionInvalidatedError(errMsg)) {
             cleanupInvalidContext();
             return;
           }
           if (typeof cb === 'function') {
-            cb({ ok: false, error: chrome.runtime.lastError.message });
+            cb({ ok: false, error: errMsg });
           }
           return;
         }
         if (typeof cb === 'function') cb(res);
       });
-    } catch {
-      cleanupInvalidContext();
+    } catch (err) {
+      if (isTornDown) return;
+      if (isExtensionInvalidatedError(err?.message)) {
+        cleanupInvalidContext();
+        return;
+      }
+      if (typeof cb === 'function') {
+        cb({ ok: false, error: err?.message || 'Gagal mengirim pesan ke background.' });
+      }
     }
   }
 
@@ -472,18 +530,61 @@
       type: 'GET_TAB_CONTEXT',
       chatUrl: window.location.href
     }, (res) => {
-      if (!res || !res.ok) return;
+      if (isTornDown || !res || !res.ok) return;
       currentContext = res.context || currentContext;
       currentTabState = res.tabState || currentTabState;
+      ensurePanelMounted();
       renderContextUI();
     });
   }
 
-  window.__aiBridgeSync = refreshStatus;
+  function ensureRuntimeActive() {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return false;
+    }
+    ensurePanelMounted();
+    if (chkAutoPrefix && typeof chkAutoPrefix.checked === 'boolean') {
+      autoPrefixEnabled = chkAutoPrefix.checked;
+    }
+    if (execModeSelect && execModeSelect.value) {
+      executionMode = execModeSelect.value;
+    }
+    renderWorkflowModeUI();
+    applyCollapseUI();
+    renderLogView();
+    if (!statusIntervalId) {
+      statusIntervalId = setInterval(() => {
+        if (!isContextValid()) {
+          cleanupInvalidContext();
+          return;
+        }
+        ensurePanelMounted();
+        if (window.location.href !== lastKnownUrl) {
+          lastKnownUrl = window.location.href;
+          seedExistingCommandSignature();
+          resetLoopGuard();
+          lastObservedDebounceSig = '';
+        }
+        refreshStatus();
+      }, 4000);
+    }
+    if (!domObserver && document.body) {
+      domObserver = createBridgeObserver();
+      domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    }
+    return true;
+  }
+
+  window.__aiBridgeSync = () => {
+    if (!ensureRuntimeActive()) return;
+    refreshStatus();
+  };
 
   try {
     if (isContextValid() && chrome.runtime?.onMessage?.addListener) {
       chrome.runtime.onMessage.addListener((msg) => {
+        if (isTornDown) return;
         if (!isContextValid()) {
           cleanupInvalidContext();
           return;
@@ -491,30 +592,18 @@
         if (msg && msg.type === 'BRIDGE_STATE_SYNC') {
           if (msg.context) currentContext = msg.context;
           if (msg.tabState) currentTabState = msg.tabState;
+          ensureRuntimeActive();
           renderContextUI();
         }
       });
     }
-  } catch {
-    cleanupInvalidContext();
+  } catch (err) {
+    if (isExtensionInvalidatedError(err?.message)) {
+      cleanupInvalidContext();
+    }
   }
 
-  refreshStatus();
-  statusIntervalId = setInterval(() => {
-    if (!isContextValid()) {
-      cleanupInvalidContext();
-      return;
-    }
-    if (window.location.href !== lastKnownUrl) {
-      lastKnownUrl = window.location.href;
-      seedExistingCommandSignature();
-      resetLoopGuard();
-      lastObservedDebounceSig = '';
-    }
-    refreshStatus();
-  }, 4000);
-
-  execModeSelect.addEventListener('change', (e) => {
+  addTrackedListener(execModeSelect, 'change', (e) => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     executionMode = e.target.value;
     autoTurns = 0;
@@ -922,7 +1011,7 @@ Aturan wajib:
   }
 
   // Intercept Enter di kotak chat (sebelum web chat memproses submit)
-  document.addEventListener('keydown', (e) => {
+  addTrackedListener(document, 'keydown', (e) => {
     if (!isContextValid()) {
       cleanupInvalidContext();
       return;
@@ -938,7 +1027,7 @@ Aturan wajib:
   }, true);
 
   // Intercept klik tombol Send di halaman chat (Gemini / Claude)
-  document.addEventListener('pointerdown', (e) => {
+  addTrackedListener(document, 'pointerdown', (e) => {
     if (!isContextValid()) {
       cleanupInvalidContext();
       return;
@@ -952,7 +1041,7 @@ Aturan wajib:
     }
   }, true);
 
-  document.getElementById('btn-send-sys').addEventListener('click', async () => {
+  addTrackedListener(document.getElementById('btn-send-sys'), 'click', async () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (currentContext.mismatch) {
       setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
@@ -968,7 +1057,7 @@ Aturan wajib:
     }
   });
 
-  document.getElementById('btn-copy-sys').addEventListener('click', async () => {
+  addTrackedListener(document.getElementById('btn-copy-sys'), 'click', async () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (currentContext.mismatch) {
       setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
@@ -1164,6 +1253,7 @@ Aturan wajib:
       expectedProjectId: target.expectedProjectId,
       payload: cmdPayload
     }, (res) => {
+      if (isTornDown) return;
       if (!res || !res.ok) {
         const errMsg = res?.data?.error || res?.error || 'Gagal menjalankan perintah.';
         setLog(`Error: ${errMsg}`);
@@ -1184,7 +1274,7 @@ Aturan wajib:
     });
   }
 
-  document.getElementById('btn-confirm-del').addEventListener('click', () => {
+  addTrackedListener(document.getElementById('btn-confirm-del'), 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (!pendingDeleteCommand) return;
     const toDelete = { ...pendingDeleteCommand, confirmed: true };
@@ -1193,7 +1283,7 @@ Aturan wajib:
     executeCommandPayload(toDelete);
   });
 
-  document.getElementById('btn-cancel-del').addEventListener('click', () => {
+  addTrackedListener(document.getElementById('btn-cancel-del'), 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (!pendingDeleteCommand) return;
     const cancelledFile = pendingDeleteCommand.filepath;
@@ -1203,7 +1293,7 @@ Aturan wajib:
     deliverResultText(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false, { filename: 'bridge-info.txt' });
   });
 
-  document.getElementById('btn-run-now').addEventListener('click', () => {
+  addTrackedListener(document.getElementById('btn-run-now'), 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     try {
       const cmd = extractLatestCommand();
@@ -1219,7 +1309,7 @@ Aturan wajib:
     }
   });
 
-  document.getElementById('btn-copy-cmd').addEventListener('click', async () => {
+  addTrackedListener(document.getElementById('btn-copy-cmd'), 'click', async () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
     try {
       const cmd = extractLatestCommand();
@@ -1234,52 +1324,55 @@ Aturan wajib:
     }
   });
 
-  setTimeout(seedExistingCommandSignature, 600);
-
-  domObserver = new MutationObserver(() => {
-    if (!isContextValid()) {
-      cleanupInvalidContext();
-      return;
-    }
-    if (window.location.href !== lastKnownUrl) {
-      lastKnownUrl = window.location.href;
-      seedExistingCommandSignature();
-      resetLoopGuard();
-      lastObservedDebounceSig = '';
-      refreshStatus();
-    }
-    const activeExecMode = execModeSelect?.value || executionMode;
-    executionMode = activeExecMode;
-    if (workflowMode !== 'build' || activeExecMode !== 'auto') return;
-    try {
-      const cmd = extractLatestCommand();
-      if (!cmd) return;
-      const sig = JSON.stringify(cmd);
-      if (sig === lastProcessedSignature) return;
-
-      if (sig !== lastObservedDebounceSig) {
-        lastObservedDebounceSig = sig;
-        setLog(`Jeda terdeteksi pada ${cmd.action}; menunggu 1.5s stabil...`);
+  function createBridgeObserver() {
+    return new MutationObserver(() => {
+      if (!isContextValid()) {
+        cleanupInvalidContext();
+        return;
       }
-
-      clearTimeout(window.__bridgeAutoTimer);
-      window.__bridgeAutoTimer = setTimeout(() => {
-        if (!isContextValid()) {
-          cleanupInvalidContext();
-          return;
-        }
-        const latestCmd = extractLatestCommand();
-        if (!latestCmd) return;
-        const latestSig = JSON.stringify(latestCmd);
-        if (latestSig === lastProcessedSignature) return;
-        lastProcessedSignature = latestSig;
+      ensurePanelMounted();
+      if (window.location.href !== lastKnownUrl) {
+        lastKnownUrl = window.location.href;
+        seedExistingCommandSignature();
+        resetLoopGuard();
         lastObservedDebounceSig = '';
-        executeCommandPayload(latestCmd);
-      }, 1500);
-    } catch {
-      // Abaikan saat streaming belum selesai
-    }
-  });
+        refreshStatus();
+      }
+      const activeExecMode = execModeSelect?.value || executionMode;
+      executionMode = activeExecMode;
+      if (workflowMode !== 'build' || activeExecMode !== 'auto') return;
+      try {
+        const cmd = extractLatestCommand();
+        if (!cmd) return;
+        const sig = JSON.stringify(cmd);
+        if (sig === lastProcessedSignature) return;
 
-  domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+        if (sig !== lastObservedDebounceSig) {
+          lastObservedDebounceSig = sig;
+          setLog(`Jeda terdeteksi pada ${cmd.action}; menunggu 1.5s stabil...`);
+        }
+
+        clearTimeout(window.__bridgeAutoTimer);
+        window.__bridgeAutoTimer = setTimeout(() => {
+          if (!isContextValid()) {
+            cleanupInvalidContext();
+            return;
+          }
+          const latestCmd = extractLatestCommand();
+          if (!latestCmd) return;
+          const latestSig = JSON.stringify(latestCmd);
+          if (latestSig === lastProcessedSignature) return;
+          lastProcessedSignature = latestSig;
+          lastObservedDebounceSig = '';
+          executeCommandPayload(latestCmd);
+        }, 1500);
+      } catch {
+        // Abaikan saat streaming belum selesai
+      }
+    });
+  }
+
+  seedTimerId = setTimeout(seedExistingCommandSignature, 600);
+  ensureRuntimeActive();
+  refreshStatus();
 })();
