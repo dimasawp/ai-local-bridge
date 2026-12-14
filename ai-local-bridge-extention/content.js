@@ -26,6 +26,7 @@
   let lastKnownUrl = window.location.href;
   let isCollapsed = false;
   let isInternalSubmitting = false;
+  let domObserver = null;
 
   let currentContext = {
     chatUrl: window.location.href,
@@ -66,9 +67,23 @@
   }
 
   function cleanupInvalidContext() {
+    autoPrefixEnabled = false;
+    executionMode = 'semi';
     if (statusIntervalId) {
       clearInterval(statusIntervalId);
       statusIntervalId = null;
+    }
+    if (window.__bridgeAutoTimer) {
+      clearTimeout(window.__bridgeAutoTimer);
+      window.__bridgeAutoTimer = null;
+    }
+    if (domObserver) {
+      try {
+        domObserver.disconnect();
+      } catch {
+        // Abaikan jika sudah terputus
+      }
+      domObserver = null;
     }
     const existing = document.getElementById('ai-local-bridge-panel');
     if (existing) existing.remove();
@@ -298,6 +313,7 @@
 
   function renderWorkflowModeUI() {
     const isBuild = workflowMode === 'build';
+
     btnPhasePlan.style.background = !isBuild ? '#1d4ed8' : '#11131a';
     btnPhasePlan.style.borderColor = !isBuild ? '#3b82f6' : '#374151';
     btnPhasePlan.style.color = !isBuild ? '#fff' : '#cbd5e1';
@@ -314,6 +330,7 @@
   }
 
   btnPhasePlan.addEventListener('click', () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     workflowMode = 'plan';
     autoTurns = 0;
     resetLoopGuard();
@@ -323,6 +340,7 @@
   });
 
   btnPhaseBuild.addEventListener('click', () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     workflowMode = 'build';
     autoTurns = 0;
     resetLoopGuard();
@@ -332,6 +350,7 @@
   });
 
   chkAutoPrefix.addEventListener('change', (e) => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     autoPrefixEnabled = e.target.checked;
     setLog(autoPrefixEnabled ? 'Auto-sisipkan tag mode aktif.' : 'Auto-sisipkan tag mode dimatikan.');
   });
@@ -462,16 +481,30 @@
 
   window.__aiBridgeSync = refreshStatus;
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === 'BRIDGE_STATE_SYNC') {
-      if (msg.context) currentContext = msg.context;
-      if (msg.tabState) currentTabState = msg.tabState;
-      renderContextUI();
+  try {
+    if (isContextValid() && chrome.runtime?.onMessage?.addListener) {
+      chrome.runtime.onMessage.addListener((msg) => {
+        if (!isContextValid()) {
+          cleanupInvalidContext();
+          return;
+        }
+        if (msg && msg.type === 'BRIDGE_STATE_SYNC') {
+          if (msg.context) currentContext = msg.context;
+          if (msg.tabState) currentTabState = msg.tabState;
+          renderContextUI();
+        }
+      });
     }
-  });
+  } catch {
+    cleanupInvalidContext();
+  }
 
   refreshStatus();
   statusIntervalId = setInterval(() => {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return;
+    }
     if (window.location.href !== lastKnownUrl) {
       lastKnownUrl = window.location.href;
       seedExistingCommandSignature();
@@ -482,6 +515,7 @@
   }, 4000);
 
   execModeSelect.addEventListener('change', (e) => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     executionMode = e.target.value;
     autoTurns = 0;
     resetLoopGuard();
@@ -717,13 +751,20 @@ Aturan wajib:
     return true;
   }
 
-  function triggerSubmit(inputEl, onDone = null) {
+  function triggerSubmit(inputEl, onDone = null, attempt = 0) {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return false;
+    }
     if (!inputEl) return false;
     inputEl.focus();
     dispatchEnterSequence(inputEl);
 
     setTimeout(() => {
-      if (!isContextValid()) return;
+      if (!isContextValid()) {
+        cleanupInvalidContext();
+        return;
+      }
       const afterFirstEnter = readInputText(inputEl).trim();
       if (afterFirstEnter.length === 0) {
         if (typeof onDone === 'function') onDone('Enter');
@@ -737,7 +778,10 @@ Aturan wajib:
       }
 
       setTimeout(() => {
-        if (!isContextValid()) return;
+        if (!isContextValid()) {
+          cleanupInvalidContext();
+          return;
+        }
         const afterRetryWait = readInputText(inputEl).trim();
         if (afterRetryWait.length === 0) {
           if (typeof onDone === 'function') onDone('Enter (tertunda)');
@@ -750,9 +794,20 @@ Aturan wajib:
           return;
         }
 
+        if (attempt < 2) {
+          setTimeout(() => {
+            if (!isContextValid()) {
+              cleanupInvalidContext();
+              return;
+            }
+            triggerSubmit(inputEl, onDone, attempt + 1);
+          }, 450);
+          return;
+        }
+
         if (typeof onDone === 'function') onDone('Enter (tombol Send belum aktif)');
-      }, 300);
-    }, 150);
+      }, 350);
+    }, 180);
     return true;
   }
 
@@ -792,6 +847,10 @@ Aturan wajib:
   }
 
   function insertTextToChatInput(text, shouldAutoSend = false, meta = {}, onStatus = null) {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return { ok: false, mode: 'none' };
+    }
     const inputEl = findChatInputElement();
     if (!inputEl) return { ok: false, mode: 'none' };
 
@@ -815,22 +874,31 @@ Aturan wajib:
 
     if (shouldAutoSend) {
       isInternalSubmitting = true;
+      const submitDelay = deliveryMode === 'file' ? 650 : 250;
       setTimeout(() => {
-        if (!isContextValid()) return;
+        if (!isContextValid()) {
+          cleanupInvalidContext();
+          isInternalSubmitting = false;
+          return;
+        }
         if (typeof onStatus === 'function') onStatus('sending', deliveryMode);
         triggerSubmit(inputEl, (methodUsed) => {
           if (typeof onStatus === 'function') onStatus('sent', deliveryMode, methodUsed);
           setTimeout(() => {
             isInternalSubmitting = false;
-          }, 300);
+          }, 350);
         });
-      }, 250);
+      }, submitDelay);
     }
 
     return { ok: true, mode: deliveryMode };
   }
 
   function ensureModePrefixOnInput() {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return;
+    }
     if (!autoPrefixEnabled || isInternalSubmitting) return;
     const inputEl = findChatInputElement();
     if (!inputEl) return;
@@ -855,6 +923,10 @@ Aturan wajib:
 
   // Intercept Enter di kotak chat (sebelum web chat memproses submit)
   document.addEventListener('keydown', (e) => {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return;
+    }
     if (!autoPrefixEnabled || isInternalSubmitting) return;
     if (e.key !== 'Enter' || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.isComposing) return;
     const target = e.target;
@@ -867,6 +939,10 @@ Aturan wajib:
 
   // Intercept klik tombol Send di halaman chat (Gemini / Claude)
   document.addEventListener('pointerdown', (e) => {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return;
+    }
     if (!autoPrefixEnabled || isInternalSubmitting) return;
     const btn = e.target?.closest?.('button, [role="button"]');
     if (!btn || btn.closest('#ai-local-bridge-panel')) return;
@@ -877,6 +953,7 @@ Aturan wajib:
   }, true);
 
   document.getElementById('btn-send-sys').addEventListener('click', async () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (currentContext.mismatch) {
       setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
       return;
@@ -892,6 +969,7 @@ Aturan wajib:
   });
 
   document.getElementById('btn-copy-sys').addEventListener('click', async () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (currentContext.mismatch) {
       setLog('Diblokir: Project mismatch terdeteksi pada chat ini.');
       return;
@@ -1029,6 +1107,10 @@ Aturan wajib:
   }
 
   function executeCommandPayload(cmdPayload) {
+    if (!isContextValid()) {
+      cleanupInvalidContext();
+      return;
+    }
     if (workflowMode !== 'build') {
       setLog('Mode saat ini Plan: pindah ke mode Build untuk menjalankan perintah file.');
       return;
@@ -1103,6 +1185,7 @@ Aturan wajib:
   }
 
   document.getElementById('btn-confirm-del').addEventListener('click', () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (!pendingDeleteCommand) return;
     const toDelete = { ...pendingDeleteCommand, confirmed: true };
     pendingDeleteCommand = null;
@@ -1111,6 +1194,7 @@ Aturan wajib:
   });
 
   document.getElementById('btn-cancel-del').addEventListener('click', () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     if (!pendingDeleteCommand) return;
     const cancelledFile = pendingDeleteCommand.filepath;
     pendingDeleteCommand = null;
@@ -1120,6 +1204,7 @@ Aturan wajib:
   });
 
   document.getElementById('btn-run-now').addEventListener('click', () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     try {
       const cmd = extractLatestCommand();
       if (!cmd) {
@@ -1135,6 +1220,7 @@ Aturan wajib:
   });
 
   document.getElementById('btn-copy-cmd').addEventListener('click', async () => {
+    if (!isContextValid()) { cleanupInvalidContext(); return; }
     try {
       const cmd = extractLatestCommand();
       if (!cmd) {
@@ -1150,9 +1236,8 @@ Aturan wajib:
 
   setTimeout(seedExistingCommandSignature, 600);
 
-  const observer = new MutationObserver(() => {
+  domObserver = new MutationObserver(() => {
     if (!isContextValid()) {
-      observer.disconnect();
       cleanupInvalidContext();
       return;
     }
@@ -1179,7 +1264,10 @@ Aturan wajib:
 
       clearTimeout(window.__bridgeAutoTimer);
       window.__bridgeAutoTimer = setTimeout(() => {
-        if (!isContextValid()) return;
+        if (!isContextValid()) {
+          cleanupInvalidContext();
+          return;
+        }
         const latestCmd = extractLatestCommand();
         if (!latestCmd) return;
         const latestSig = JSON.stringify(latestCmd);
@@ -1193,5 +1281,5 @@ Aturan wajib:
     }
   });
 
-  observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+  domObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
 })();
