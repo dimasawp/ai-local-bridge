@@ -39,11 +39,11 @@ function renderState(data) {
 
   chatUrlEl.textContent = context?.chatUrl || currentTab?.url || '-';
 
-  if (tabState?.activated) {
-    tabStatusEl.textContent = 'Aktif di tab ini';
+  if (binding || tabState?.activated) {
+    tabStatusEl.textContent = binding ? 'Terikat pada URL ini' : 'Aktif sementara di URL ini';
     tabStatusEl.className = 'status-ok';
   } else {
-    tabStatusEl.textContent = 'Belum aktif di tab ini';
+    tabStatusEl.textContent = 'URL belum terikat';
     tabStatusEl.className = 'status-warn';
   }
 
@@ -54,8 +54,11 @@ function renderState(data) {
   } else if (binding) {
     bindingInfoEl.innerHTML = `<span class="status-warn">Terikat (Offline):</span> <b>${binding.projectId}</b> (port ${binding.lastKnownPort || '-'})`;
   } else {
-    bindingInfoEl.textContent = 'Belum terikat ke projek mana pun.';
+    bindingInfoEl.textContent = 'Belum terikat ke projek mana pun (dock ditutup otomatis saat pindah ke URL lain).';
   }
+
+  const preferredProjectId = tabState?.selectedProjectId || null;
+  const preferredPort = typeof tabState?.selectedPort === 'number' ? tabState.selectedPort : null;
 
   serverSelectEl.innerHTML = '';
   if (servers.length === 0) {
@@ -65,7 +68,7 @@ function renderState(data) {
     serverSelectEl.appendChild(opt);
     serverSelectEl.title = '';
   } else {
-    if (servers.length > 1 && !binding) {
+    if (servers.length > 1 && !binding && !preferredProjectId) {
       const placeholder = document.createElement('option');
       placeholder.value = '';
       placeholder.textContent = `-- Pilih 1 dari ${servers.length} server aktif --`;
@@ -77,10 +80,16 @@ function renderState(data) {
       opt.value = `${srv.port}::${srv.projectId}`;
       opt.textContent = fullLabel;
       opt.title = fullLabel;
-      if (matchedServer && matchedServer.projectId === srv.projectId) {
+      const isSelectedByTarget = preferredProjectId
+        ? srv.projectId === preferredProjectId && (preferredPort === null || srv.port === preferredPort)
+        : false;
+      if (isSelectedByTarget) {
         opt.selected = true;
         serverSelectEl.title = fullLabel;
-      } else if (!binding && servers.length === 1) {
+      } else if (!preferredProjectId && matchedServer && matchedServer.projectId === srv.projectId) {
+        opt.selected = true;
+        serverSelectEl.title = fullLabel;
+      } else if (!preferredProjectId && !binding && servers.length === 1) {
         opt.selected = true;
         serverSelectEl.title = fullLabel;
       }
@@ -89,9 +98,23 @@ function renderState(data) {
   }
 }
 
-serverSelectEl.addEventListener('change', () => {
+serverSelectEl.addEventListener('change', async () => {
   const selectedOpt = serverSelectEl.options[serverSelectEl.selectedIndex];
   serverSelectEl.title = selectedOpt ? selectedOpt.title || selectedOpt.textContent : '';
+  const selected = getSelectedServer();
+  if (!currentTab?.id) return;
+  const res = await sendBg({
+    type: 'SELECT_TAB_TARGET',
+    tabId: currentTab.id,
+    projectId: selected ? selected.projectId : null,
+    port: selected ? selected.port : null
+  });
+  if (res.ok && res.tabState && currentState) {
+    currentState = { ...currentState, tabState: res.tabState };
+  }
+  if (selected) {
+    setLog(`Target tab dipilih: ${selected.projectName} [:${selected.port}].`);
+  }
 });
 
 async function refreshPopup() {
@@ -202,7 +225,7 @@ document.getElementById('btn-export').addEventListener('click', async () => {
   setLog('Binding berhasil di-export ke JSON.');
 });
 
-document.getElementById('btn-import').addEventListener('click', () => {
+document.getElementById('btn-import').addEventListener('click', async (e) => {
   importFileEl.click();
 });
 

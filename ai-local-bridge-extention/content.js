@@ -8,6 +8,7 @@
   }
 
   let isTornDown = false;
+  let isContextVerifiedForCurrentUrl = false;
   let workflowMode = 'plan'; // 'plan' | 'build'
   let executionMode = 'semi'; // 'semi' | 'auto'
   let autoPrefixEnabled = true;
@@ -30,8 +31,18 @@
   let isInternalSubmitting = false;
   let domObserver = null;
 
+  function normalizeComparableUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    try {
+      const parsed = new URL(rawUrl);
+      return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '') || `${parsed.origin}/`;
+    } catch {
+      return rawUrl.split('#')[0].split('?')[0].replace(/\/+$/, '');
+    }
+  }
+
   let currentContext = {
-    chatUrl: window.location.href,
+    chatUrl: normalizeComparableUrl(window.location.href),
     binding: null,
     meta: null,
     activeServers: [],
@@ -39,7 +50,8 @@
     mismatch: false
   };
   let currentTabState = {
-    activated: true,
+    activated: false,
+    activatedUrl: null,
     selectedProjectId: null,
     selectedPort: null
   };
@@ -93,6 +105,10 @@
     return /extension context invalidated/i.test(errMessage);
   }
 
+  function removeAllDockPanels() {
+    document.querySelectorAll('#ai-local-bridge-panel').forEach((el) => el.remove());
+  }
+
   function cleanupInstance(removePanel = true) {
     isTornDown = true;
     removeTrackedListeners();
@@ -117,8 +133,7 @@
       domObserver = null;
     }
     if (removePanel) {
-      const existing = document.getElementById('ai-local-bridge-panel');
-      if (existing) existing.remove();
+      removeAllDockPanels();
     }
   }
 
@@ -132,7 +147,7 @@
     cleanupInstance(true);
   };
 
-  document.querySelectorAll('#ai-local-bridge-panel').forEach((el) => el.remove());
+  removeAllDockPanels();
 
   const panel = document.createElement('div');
   panel.id = 'ai-local-bridge-panel';
@@ -222,15 +237,10 @@
       </div>
     </div>
   `;
-
-  function ensurePanelMounted() {
-    if (!isContextValid() || !document.body) return;
-    if (!panel.isConnected || !document.getElementById('ai-local-bridge-panel')) {
-      document.body.appendChild(panel);
-    }
+  
+  if (document.body && !panel.isConnected) {
+    document.body.appendChild(panel);
   }
-
-  ensurePanelMounted();
 
   const dragHeaderEl = document.getElementById('bridge-drag-header');
   const bodyEl = document.getElementById('bridge-body');
@@ -249,6 +259,32 @@
   const logEl = document.getElementById('bridge-log');
   const confirmBox = document.getElementById('bridge-confirm-box');
   const confirmText = document.getElementById('bridge-confirm-text');
+
+  function isCurrentUrlBoundOrActivated() {
+    const normCurrent = normalizeComparableUrl(window.location.href);
+    if (!normCurrent) return false;
+    const ctxUrl = normalizeComparableUrl(currentContext?.chatUrl || '');
+    if (ctxUrl && ctxUrl !== normCurrent) return false;
+
+    if (currentContext && currentContext.binding) return true;
+
+    const normActivated = normalizeComparableUrl(currentTabState?.activatedUrl || '');
+    if (currentTabState?.activated && normActivated && normActivated === normCurrent) {
+      return true;
+    }
+    return false;
+  }
+
+  function ensurePanelMounted() {
+    if (isTornDown || !isContextValid() || !document.body) return;
+    if (!isContextVerifiedForCurrentUrl || !isCurrentUrlBoundOrActivated()) {
+      removeAllDockPanels();
+      return;
+    }
+    if (!panel.isConnected || !document.getElementById('ai-local-bridge-panel')) {
+      document.body.appendChild(panel);
+    }
+  }
 
   function formatClockNow() {
     const now = new Date();
@@ -344,6 +380,7 @@
   })();
 
   function applyCollapseUI() {
+    if (!bodyEl || !btnCollapseEl || !panel) return;
     if (isCollapsed) {
       bodyEl.style.display = 'none';
       panel.style.width = 'auto';
@@ -361,6 +398,7 @@
   });
 
   function renderWorkflowModeUI() {
+    if (!btnPhasePlan || !btnPhaseBuild || !miniBadgeEl || !buildOptsEl || !buildActionsEl) return;
     const isBuild = workflowMode === 'build';
 
     btnPhasePlan.style.background = !isBuild ? '#1d4ed8' : '#11131a';
@@ -521,18 +559,54 @@
     }
   }
 
+  function handleUrlChangeIfAny() {
+    const currentHref = window.location.href;
+    if (currentHref === lastKnownUrl) return false;
+    lastKnownUrl = currentHref;
+    isContextVerifiedForCurrentUrl = false;
+    currentContext = {
+      ...currentContext,
+      chatUrl: normalizeComparableUrl(currentHref),
+      binding: null,
+      meta: null,
+      matchedServer: null,
+      mismatch: false
+    };
+    currentTabState = {
+      ...currentTabState,
+      activated: false,
+      activatedUrl: null
+    };
+    pendingDeleteCommand = null;
+    if (confirmBox) confirmBox.style.display = 'none';
+    seedExistingCommandSignature();
+    resetLoopGuard();
+    lastObservedDebounceSig = '';
+    removeAllDockPanels();
+    refreshStatus();
+    return true;
+  }
+
   function refreshStatus() {
     if (!isContextValid()) {
       cleanupInvalidContext();
       return;
     }
+    const requestedHref = window.location.href;
+    const requestedNorm = normalizeComparableUrl(requestedHref);
     sendBridgeMessage({
       type: 'GET_TAB_CONTEXT',
-      chatUrl: window.location.href
+      chatUrl: requestedHref
     }, (res) => {
       if (isTornDown || !res || !res.ok) return;
+      if (normalizeComparableUrl(window.location.href) !== requestedNorm) return;
       currentContext = res.context || currentContext;
       currentTabState = res.tabState || currentTabState;
+      isContextVerifiedForCurrentUrl = true;
+      if (res.shouldCloseDock || !isCurrentUrlBoundOrActivated()) {
+        removeAllDockPanels();
+        return;
+      }
       ensurePanelMounted();
       renderContextUI();
     });
@@ -543,7 +617,6 @@
       cleanupInvalidContext();
       return false;
     }
-    ensurePanelMounted();
     if (chkAutoPrefix && typeof chkAutoPrefix.checked === 'boolean') {
       autoPrefixEnabled = chkAutoPrefix.checked;
     }
@@ -553,21 +626,18 @@
     renderWorkflowModeUI();
     applyCollapseUI();
     renderLogView();
+    ensurePanelMounted();
     if (!statusIntervalId) {
       statusIntervalId = setInterval(() => {
         if (!isContextValid()) {
           cleanupInvalidContext();
           return;
         }
-        ensurePanelMounted();
-        if (window.location.href !== lastKnownUrl) {
-          lastKnownUrl = window.location.href;
-          seedExistingCommandSignature();
-          resetLoopGuard();
-          lastObservedDebounceSig = '';
+        const urlChanged = handleUrlChangeIfAny();
+        if (!urlChanged) {
+          refreshStatus();
         }
-        refreshStatus();
-      }, 4000);
+      }, 2000);
     }
     if (!domObserver && document.body) {
       domObserver = createBridgeObserver();
@@ -575,6 +645,16 @@
     }
     return true;
   }
+
+  addTrackedListener(window, 'popstate', () => {
+    if (!isContextValid()) return;
+    handleUrlChangeIfAny();
+  });
+
+  addTrackedListener(window, 'hashchange', () => {
+    if (!isContextValid()) return;
+    handleUrlChangeIfAny();
+  });
 
   window.__aiBridgeSync = () => {
     if (!ensureRuntimeActive()) return;
@@ -592,6 +672,12 @@
         if (msg && msg.type === 'BRIDGE_STATE_SYNC') {
           if (msg.context) currentContext = msg.context;
           if (msg.tabState) currentTabState = msg.tabState;
+          lastKnownUrl = window.location.href;
+          isContextVerifiedForCurrentUrl = true;
+          if (msg.shouldCloseDock || !isCurrentUrlBoundOrActivated()) {
+            removeAllDockPanels();
+            return;
+          }
           ensureRuntimeActive();
           renderContextUI();
         }
@@ -1330,14 +1416,13 @@ Aturan wajib:
         cleanupInvalidContext();
         return;
       }
-      ensurePanelMounted();
-      if (window.location.href !== lastKnownUrl) {
-        lastKnownUrl = window.location.href;
-        seedExistingCommandSignature();
-        resetLoopGuard();
-        lastObservedDebounceSig = '';
-        refreshStatus();
+      handleUrlChangeIfAny();
+      if (isTornDown) return;
+      if (!isContextVerifiedForCurrentUrl || !isCurrentUrlBoundOrActivated()) {
+        removeAllDockPanels();
+        return;
       }
+      ensurePanelMounted();
       const activeExecMode = execModeSelect?.value || executionMode;
       executionMode = activeExecMode;
       if (workflowMode !== 'build' || activeExecMode !== 'auto') return;
