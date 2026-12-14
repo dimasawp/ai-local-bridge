@@ -87,7 +87,8 @@
       filepath: cmdPayload.filepath || '',
       startLine: cmdPayload.startLine ?? null,
       limit: cmdPayload.limit ?? null,
-      content: cmdPayload.content ?? null
+      content: cmdPayload.content ?? null,
+      patches: cmdPayload.patches ?? null
     });
   }
 
@@ -796,7 +797,7 @@ Kamu terhubung dengan Local Project Bridge untuk projek target: "${projectLabel}
 Hanya rujuk dan operasikan file pada projek target ini; jangan mencampuradukkan konteks projek lain.
 
 Dalam percakapan ini, pengguna akan berganti fase menggunakan penanda di awal pesan:
-1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. Akses bridge terbatas READ-ONLY saja (hanya aksi \`get_info\`, \`list_files\`, \`read_file\`, otomatis dieksekusi untuk inspeksi proyek); DILARANG melakukan mutasi/penghapusan file (\`write_file\`, \`delete_file\`).
+1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. Akses bridge terbatas READ-ONLY saja (hanya aksi \`get_info\`, \`list_files\`, \`read_file\`, otomatis dieksekusi untuk inspeksi proyek); DILARANG melakukan mutasi/penghapusan file (\`write_file\`, \`patch_file\`, \`delete_file\`).
 2. \`[MODE: BUILD]\` -> Fokus pada eksekusi ke folder projek. Untuk menjalankan aksi file, tulis TEPAT SATU blok kode dengan bahasa \`bridge\` berisi JSON valid:
 
 \`\`\`bridge
@@ -807,14 +808,16 @@ Aksi yang tersedia:
 - \`"get_info"\` -> info server & projek (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
 - \`"list_files"\` -> tanpa field tambahan (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
 - \`"read_file"\` -> sertakan \`"filepath"\` (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
-- \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (HANYA di \`[MODE: BUILD]\`)
+- \`"patch_file"\` -> sertakan \`"filepath"\` dan \`"patches": [{"search": "...", "replace": "..."}]\` (HANYA di \`[MODE: BUILD]\`; utamakan untuk edit sebagian file agar hemat token)
+- \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (HANYA di \`[MODE: BUILD]\`; gunakan untuk file baru atau penggantian penuh)
 - \`"delete_file"\` -> sertakan \`"filepath"\` (HANYA di \`[MODE: BUILD]\`, memerlukan konfirmasi pengguna)
 
 Aturan wajib:
 - Selalu panggil \`"list_files"\` dan \`"read_file"\` pada file terkait terlebih dahulu sebelum mengubah isi file.
+- Utamakan \`"patch_file"\` dengan blok \`"search"\` yang unik saat mengubah sebagian file berukuran sedang/besar; gunakan \`"write_file"\` untuk file baru atau perubahan menyeluruh.
 - Edit hanya file yang relevan pada folder yang sudah berisi file; susun struktur file yang sesuai pada folder kosong.
 - Jelaskan rencana dan alasan sebelum memindah atau menghapus file.
-- Pada \`[MODE: PLAN]\`, jika perlu mengecek struktur atau isi file, boleh menggunakan aksi read-only (\`get_info\`, \`list_files\`, \`read_file\`), tetapi DILARANG keras menggunakan \`write_file\` atau \`delete_file\`.`;
+- Pada \`[MODE: PLAN]\`, jika perlu mengecek struktur atau isi file, boleh menggunakan aksi read-only (\`get_info\`, \`list_files\`, \`read_file\`), tetapi DILARANG keras menggunakan \`write_file\`, \`patch_file\`, atau \`delete_file\`.`;
   }
 
   function findChatInputElement() {

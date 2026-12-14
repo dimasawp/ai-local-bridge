@@ -69,7 +69,7 @@ ai-local-bridge/
 > **Catatan Keamanan & Scope:**
 > - Server hanya mendengarkan di `127.0.0.1` dan menolak akses keluar dari folder projek yang diizinkan (*path traversal protection*).
 > - Direktori berat seperti `node_modules`, `.git`, `dist`, dan `build` dilewati saat pemindaian file, sedangkan file sensitif seperti `.env` diblokir.
-> - Setiap kali file ditimpa (`write_file`) atau dihapus (`delete_file`), salinan cadangan otomatis disimpan di folder *backup* khusus projek tersebut sebelum perubahan dilakukan.
+> - Setiap kali file dimodifikasi (`write_file`, `patch_file`) atau dihapus (`delete_file`), salinan cadangan otomatis disimpan di folder *backup* khusus projek tersebut sebelum perubahan dilakukan.
 
 ---
 

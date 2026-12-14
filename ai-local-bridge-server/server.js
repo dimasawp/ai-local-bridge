@@ -69,6 +69,46 @@ function backupFileIfExists(absFilePath) {
     return backupTarget;
 }
 
+function applyPatchesAtomically(originalContent, patches) {
+    if (!Array.isArray(patches) || patches.length === 0) {
+        throw new Error('Properti "patches" harus berupa array non-kosong.');
+    }
+
+    let working = originalContent;
+    const summary = [];
+
+    for (let i = 0; i < patches.length; i++) {
+        const item = patches[i];
+        if (!item || typeof item !== 'object') {
+            throw new Error(`Patch ke-${i + 1} tidak valid.`);
+        }
+        if (typeof item.search !== 'string' || item.search.length === 0) {
+            throw new Error(`Patch ke-${i + 1} memerlukan "search" berupa string non-kosong.`);
+        }
+        if (typeof item.replace !== 'string') {
+            throw new Error(`Patch ke-${i + 1} memerlukan "replace" berupa string.`);
+        }
+
+        const firstIdx = working.indexOf(item.search);
+        if (firstIdx === -1) {
+            throw new Error(`Patch ke-${i + 1} gagal: blok "search" tidak ditemukan (0 kecocokan).`);
+        }
+        const secondIdx = working.indexOf(item.search, firstIdx + item.search.length);
+        if (secondIdx !== -1) {
+            throw new Error(`Patch ke-${i + 1} gagal: blok "search" muncul lebih dari 1 kali (>1 kecocokan).`);
+        }
+
+        working = working.slice(0, firstIdx) + item.replace + working.slice(firstIdx + item.search.length);
+        summary.push({
+            index: i + 1,
+            matches: 1,
+            replacedChars: item.replace.length
+        });
+    }
+
+    return { nextContent: working, summary };
+}
+
 function listFilesRecursive(dir, baseDir = dir) {
     let entries = [];
     const items = fs.readdirSync(dir, { withFileTypes: true });
@@ -139,7 +179,7 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
         try {
             const payload = JSON.parse(rawBody);
-            const { action, filepath, content, startLine, limit } = payload;
+            const { action, filepath, content, patches, startLine, limit } = payload;
             let result;
 
             switch (action) {
@@ -224,6 +264,31 @@ const server = http.createServer((req, res) => {
                         projectId: PROJECT_ID,
                         filepath,
                         mode: existed ? 'updated' : 'created',
+                        backupSavedTo: backupPath
+                    };
+                    break;
+                }
+
+                case 'patch_file': {
+                    const absPatch = resolveSafePath(filepath);
+                    if (!fs.existsSync(absPatch)) {
+                        throw new Error(`File tidak ditemukan untuk di-patch: ${filepath}`);
+                    }
+                    const stat = fs.statSync(absPatch);
+                    if (!stat.isFile()) {
+                        throw new Error(`Target bukan file: ${filepath}`);
+                    }
+                    const currentContent = fs.readFileSync(absPatch, 'utf-8');
+                    const { nextContent, summary } = applyPatchesAtomically(currentContent, patches);
+                    const backupPath = backupFileIfExists(absPatch);
+
+                    fs.writeFileSync(absPatch, nextContent, 'utf-8');
+
+                    result = {
+                        projectId: PROJECT_ID,
+                        filepath,
+                        appliedPatches: summary.length,
+                        patchesSummary: summary,
                         backupSavedTo: backupPath
                     };
                     break;
