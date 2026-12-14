@@ -1,15 +1,18 @@
-# AI Local Bridge (v0.1.0)
+# AI Local Bridge (v0.2.0)
 
-Jembatan lokal ringan untuk menghubungkan chat AI berbasis browser (**Gemini Web** dan **Claude Web**) dengan folder projek di komputer lokal secara terisolasi, aman, dan terarah.
+Jembatan lokal ringan untuk menghubungkan berbagai chat AI berbasis browser (**Gemini**, **Claude**, **ChatGPT**, **DeepSeek**, **Copilot**, **Perplexity**, **Grok**, **Poe**, **HuggingChat**, **Mistral**, dll.) dengan folder projek di komputer lokal secara terisolasi, aman, dan terarah.
 
 Dengan alat ini, Anda dapat menjalankan banyak projek sekaligus secara terpisah. Setiap projek memiliki identitas unik (`projectId`), port otomatis (`3333–3345`), folder *backup* terisolasi, serta *binding* langsung ke URL chat tertentu agar konteks antar-projek tidak pernah tertukar.
 
 ---
 
-## Fitur Utama v0.1.0
+## Fitur Utama v0.2.0
 
 * **Multi-Project Isolation & Auto-Port Fallback (`3333–3345`):** Menjalankan beberapa server bridge secara bersamaan untuk folder projek yang berbeda. Port otomatis mencari slot kosong jika `3333` sedang dipakai.
 * **Deterministic `projectId` & Isolated Backup:** Setiap folder menghasilkan `projectId` unik (format `<nama-folder>#<hash>`) dengan direktori *backup* terpisah di `~/.ai-bridge-backups/<nama-folder>_<hash>/`.
+* **Atomic `patch_file` dengan Auto-Backup:** Menyunting sebagian file secara presisi dengan validasi kecocokan tunggal (`search` unik) serta cadangan otomatis sebelum perubahan ditulis ke disk.
+* **Lifecycle Cleanup & Context Guard:** Membersihkan *listener*, *timer*, *observer*, dan elemen *dock* saat konteks ekstensi tidak valid atau dinonaktifkan tanpa harus menunggu *refresh* manual.
+* **Multi-AI Chat Domain Support (`manifest.json`):** Mendukung banyak platform chat AI web melalui *host permissions* di `ai-local-bridge-extention/manifest.json`.
 * **Two-Tier UI (Toolbar Popup + Floating Mini-Dock):**
   * **Toolbar Popup:** Mengaktifkan ekstensi *on-demand* per tab, melakukan *port discovery*, mengikat/melepas *binding* URL chat ke `projectId`, serta *export/import* konfigurasi *binding* dalam format JSON.
   * **Floating Mini-Dock:** Panel melayang yang dapat digeser (*drag*) dan diperkecil (*collapse*), dilengkapi pemilih fase **Plan** vs **Build** serta *auto-restore* otomatis saat membuka atau me-*refresh* URL chat yang sudah ter-bind.
@@ -24,13 +27,15 @@ Dengan alat ini, Anda dapat menjalankan banyak projek sekaligus secara terpisah.
 ```text
 ai-local-bridge/
 ├── ai-local-bridge-server/
-│   └── server.js              # Server HTTP lokal (scope folder, auto-port 3333-3345, backup terisolasi)
-├── ai-local-bridge-extension/
-│   ├── manifest.json          # Konfigurasi ekstensi Manifest V3 (storage, scripting, tabs, port 3333-3345)
+│   └── server.js              # Server HTTP lokal (scope folder, auto-port 3333-3345, patch_file, backup terisolasi)
+├── ai-local-bridge-extention/
+│   ├── manifest.json          # Konfigurasi ekstensi Manifest V3 (port 3333-3345 & domain web chat AI)
 │   ├── background.js          # Service worker (port discovery, URL binding, auto-restore tab ter-bind)
 │   ├── popup.html             # Antarmuka Toolbar Popup (aktivasi tab, binding projek, export/import)
 │   ├── popup.js               # Logika kontrol Toolbar Popup
-│   └── content.js             # Floating Mini-Dock, toggle Plan/Build, auto-prefix mode, & parser bridge
+│   └── content.js             # Floating Mini-Dock, toggle Plan/Build, auto-prefix mode, cleanup, & parser bridge
+├── docs/
+│   └── RELEASE-GUIDE.md       # Panduan rilis umum lintas versi (dengan contoh tahap dari rilis v0.1.0)
 └── README.md
 ```
 
@@ -40,7 +45,7 @@ ai-local-bridge/
 
 1. **Node.js** (disarankan versi 18 atau lebih baru) terinstal di komputer Anda.
 2. **Browser berbasis Chromium** (Google Chrome, Microsoft Edge, Brave, dll.) untuk memuat ekstensi *unpacked*.
-3. Akun aktif di **Gemini Web** (`https://gemini.google.com`) dan/atau **Claude Web** (`https://claude.ai`).
+3. Akun aktif pada platform chat AI web yang didukung di `manifest.json` (seperti Gemini, Claude, ChatGPT, DeepSeek, Copilot, Perplexity, Grok, Poe, HuggingChat, atau Mistral).
 
 ---
 
@@ -57,7 +62,7 @@ ai-local-bridge/
 3. Server akan menampilkan informasi koneksi, `projectId`, ruang lingkup folder, dan direktori *backup*:
    ```text
    ======================================================
-   [AI Local Bridge v0.1.0] Aktif di http://127.0.0.1:3333
+   [AI Local Bridge v0.2.0] Aktif di http://127.0.0.1:3333
    [Project ID]      company-profile-test#02929d75
    [Folder Scope]    C:\Users\LENOVO\Desktop\company-profile-test
    [Status Git]      Tidak ada .git (Auto-backup aktif)
@@ -77,7 +82,7 @@ ai-local-bridge/
 
 1. Buka halaman ekstensi di browser Chromium (`chrome://extensions` atau `edge://extensions`).
 2. Aktifkan **Developer mode** di pojok kanan atas.
-3. Klik tombol **Load unpacked**, lalu pilih folder **`ai-local-bridge-extension`**.
+3. Klik tombol **Load unpacked**, lalu pilih folder **`ai-local-bridge-extention`**.
 4. Sematkan (*pin*) ikon **AI Local Bridge** pada toolbar browser agar mudah diakses.
 
 ---
@@ -85,7 +90,7 @@ ai-local-bridge/
 ## Tahap 3: Aktivasi, Binding URL Chat, & Alur Kerja Plan ↔ Build
 
 ### 1. Aktivasi & Binding Projek (Cukup Sekali per URL Chat)
-1. Buka tab **Gemini** atau **Claude** di browser.
+1. Buka tab chat AI web yang didukung (misalnya **ChatGPT**, **Gemini**, **Claude**, **DeepSeek**, dll.) di browser.
 2. Klik ikon ekstensi **AI Local Bridge** di toolbar untuk membuka **Popup**:
    * Klik **Aktifkan Tab** untuk memunculkan *Floating Mini-Dock* di pojok kanan bawah halaman chat.
    * Pilih server projek dari daftar *dropdown*, lalu klik **Bind Chat** untuk mengikat URL chat tersebut ke `projectId` pilihan Anda.
@@ -101,8 +106,8 @@ ai-local-bridge/
   * Saat Anda mengetik dan mengirim prompt, ekstensi otomatis menyisipkan `[MODE: PLAN]` di awal pesan.
 * **Mode `Build`:**
   * Klik tombol **Build** pada Mini-Dock saat rencana sudah siap dieksekusi. Prompt berikutnya otomatis diawali `[MODE: BUILD]`.
-  * **Eksekusi Semi-Otomatis (Default):** Klik **Jalankan** pada baris *Perintah AI Terakhir* setiap kali AI mengeluarkan blok perintah `bridge` (`list_files`, `read_file`, `write_file`, `delete_file`). Hasilnya akan diisikan ke kotak chat untuk Anda kirim kembali.
-  * **Eksekusi Otomatis:** Ubah pilihan *Eksekusi* ke **Otomatis** untuk menjalankan rangkaian perintah secara berantai (dibatasi maksimal 6 putaran per giliran).
+  * **Eksekusi Semi-Otomatis (Default):** Klik **Jalankan** pada baris *Perintah AI Terakhir* setiap kali AI mengeluarkan blok perintah `bridge` (`get_info`, `list_files`, `read_file`, `patch_file`, `write_file`, `delete_file`). Hasilnya akan diisikan ke kotak chat untuk Anda kirim kembali.
+  * **Eksekusi Otomatis:** Ubah pilihan *Eksekusi* ke **Otomatis** untuk menjalankan rangkaian perintah secara berantai hingga selesai (dengan *loop guard* untuk mencegah perulangan perintah identik berlebih).
   * **Konfirmasi Hapus (`delete_file`):** Penghapusan file selalu meminta konfirmasi eksplisit (**Ya, Hapus** / **Batal**) di Mini-Dock dan membuat *backup* terlebih dahulu.
 
 ---

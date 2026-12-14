@@ -7,7 +7,7 @@ const crypto = require('crypto');
 // ============================================================================
 // KONFIGURASI KEAMANAN & SCOPE (v0.1.0)
 // ============================================================================
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
 const HOST = '127.0.0.1';
 const START_PORT = Number(process.env.BRIDGE_PORT || 3333);
 const PORT_FALLBACK_MAX = Number(process.env.BRIDGE_PORT_MAX || 3345);
