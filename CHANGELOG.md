@@ -3,6 +3,15 @@ All notable changes to **Local Project Bridge (Multi-AI Chat)** (`ai-local-bridg
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-15
+
+### Added
+- `batch` action execution (up to 50 operations, `stopOnError` support, and explicit confirmation guard for destructive/restore actions) along with `list_backups` and `restore_backup` support in `server.js`.
+- Included `operations` and `timestamp` in `buildCommandLoopKey` and reset `repeatedCommandCount` on successful execution in `ai-local-bridge-extention/content.js` to avoid false-positive loop detection.
+
+### Changed
+- Updated `README.md` and `CHANGELOG.md` for the `v0.3.0` release line.
+
 ## [0.2.0] - 2026-12-14
 
 ### Added

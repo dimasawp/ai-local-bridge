@@ -88,7 +88,9 @@
       startLine: cmdPayload.startLine ?? null,
       limit: cmdPayload.limit ?? null,
       content: cmdPayload.content ?? null,
-      patches: cmdPayload.patches ?? null
+      patches: cmdPayload.patches ?? null,
+      operations: cmdPayload.operations ?? null,
+      timestamp: cmdPayload.timestamp ?? null
     });
   }
 
@@ -1434,6 +1436,7 @@ Aturan wajib:
         return;
       }
 
+      repeatedCommandCount = 0;
       const formatted = `[Hasil Bridge - ${cmdPayload.action}]:\n\`\`\`json\n${JSON.stringify(res.data.result, null, 2)}\n\`\`\``;
       const fileSlug = (cmdPayload.filepath || cmdPayload.action || 'bridge-result').replace(/[^a-zA-Z0-9._-]/g, '_');
       const meta = { filename: `${fileSlug}.txt` };

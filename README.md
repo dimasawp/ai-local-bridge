@@ -1,4 +1,4 @@
-# AI Local Bridge (v0.2.0)
+# AI Local Bridge (v0.3.0)
 
 Jembatan lokal ringan untuk menghubungkan berbagai chat AI berbasis browser (**Gemini**, **Claude**, **ChatGPT**, **DeepSeek**, **Copilot**, **Perplexity**, **Grok**, **Poe**, **HuggingChat**, **Mistral**, dll.) dengan folder projek di komputer lokal secara terisolasi, aman, dan terarah.
 
@@ -6,7 +6,7 @@ Dengan alat ini, Anda dapat menjalankan banyak projek sekaligus secara terpisah.
 
 ---
 
-## Fitur Utama v0.2.0
+## Fitur Utama v0.3.0
 
 * **Multi-Project Isolation & Auto-Port Fallback (`3333–3345`):** Menjalankan beberapa server bridge secara bersamaan untuk folder projek yang berbeda. Port otomatis mencari slot kosong jika `3333` sedang dipakai.
 * **Deterministic `projectId` & Isolated Backup:** Setiap folder menghasilkan `projectId` unik (format `<nama-folder>#<hash>`) dengan direktori *backup* terpisah di `~/.ai-bridge-backups/<nama-folder>_<hash>/`.
@@ -62,7 +62,7 @@ ai-local-bridge/
 3. Server akan menampilkan informasi koneksi, `projectId`, ruang lingkup folder, dan direktori *backup*:
    ```text
    ======================================================
-   [AI Local Bridge v0.2.0] Aktif di http://127.0.0.1:3333
+   [AI Local Bridge v0.3.0] Aktif di http://127.0.0.1:3333
    [Project ID]      company-profile-test#02929d75
    [Folder Scope]    C:\Users\LENOVO\Desktop\company-profile-test
    [Status Git]      Tidak ada .git (Auto-backup aktif)
