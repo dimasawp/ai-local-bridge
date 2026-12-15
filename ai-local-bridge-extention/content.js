@@ -168,7 +168,7 @@
   panel.innerHTML = `
     <div style="display:flex; flex-direction:column; gap:5px; padding-bottom:6px; border-bottom:1px solid #232938;">
       <div id="bridge-drag-header" style="display:flex; justify-content:space-between; align-items:center; gap:6px; cursor:grab; user-select:none;">
-        <span id="bridge-dock-badge" style="font-size:10px; font-weight:700; padding:2px 7px; border-radius:4px; background:#273043; color:#e2e8f0; border:1px solid #3b465e; white-space:nowrap;">Bridge Dock</span>
+        <div style="display:flex; align-items:center; gap:5px; min-width:0;"><span id="bridge-dock-badge" style="font-size:10px; font-weight:700; padding:2px 7px; border-radius:4px; background:#273043; color:#e2e8f0; border:1px solid #3b465e; white-space:nowrap;">Bridge Dock</span><span id="bridge-version-badge" style="font-size:10px; font-weight:600; padding:1px 6px; border-radius:999px; background:#141822; color:#93c5fd; border:1px solid #2a354d; white-space:nowrap;">v0.3.0</span></div>
         <div style="display:flex; align-items:center; gap:4px;">
           <span id="bridge-mini-badge" style="font-size:10px; font-weight:700; padding:2px 6px; border-radius:4px; background:#1d4ed8; color:#fff;">PLAN</span>
           <button id="btn-toggle-collapse" type="button" title="Collapse / Expand" style="cursor:pointer; background:#1f2534; color:#e5e7eb; border:1px solid #374151; border-radius:4px; padding:1px 6px; font-size:11px; line-height:1.4;">_</button>

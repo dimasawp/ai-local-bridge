@@ -134,6 +134,77 @@ function hasGitRepo() {
     return fs.existsSync(path.join(PROJECT_ROOT, '.git'));
 }
 
+function searchInProject({ query, targetFilepath = null, caseSensitive = false, maxResults = 100 }) {
+    if (typeof query !== 'string' || query.trim().length === 0) {
+        throw new Error('Properti "query" harus berupa string non-kosong untuk action "search_files".');
+    }
+    const safeMax = Math.min(200, Math.max(1, Number(maxResults) || 100));
+    const needle = caseSensitive ? query : query.toLowerCase();
+    const matches = [];
+    let scannedFiles = 0;
+
+    const scanSingleFile = (absFile, relFile) => {
+        if (matches.length >= safeMax) return;
+        const st = fs.statSync(absFile);
+        if (!st.isFile() || st.size > 512 * 1024) return;
+        const raw = fs.readFileSync(absFile, 'utf-8');
+        if (raw.includes('\0')) return;
+        scannedFiles++;
+
+        const lines = raw.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+            const lineText = lines[i];
+            const hay = caseSensitive ? lineText : lineText.toLowerCase();
+            if (hay.includes(needle)) {
+                matches.push({
+                    filepath: relFile,
+                    line: i + 1,
+                    snippet: lineText.trim().slice(0, 200)
+                });
+                if (matches.length >= safeMax) break;
+            }
+        }
+    };
+
+    const walkDir = (currDir) => {
+        if (matches.length >= safeMax || !fs.existsSync(currDir)) return;
+        const items = fs.readdirSync(currDir, { withFileTypes: true });
+        for (const item of items) {
+            if (matches.length >= safeMax) break;
+            if (IGNORED_DIRS.has(item.name) || IGNORED_FILES.has(item.name)) continue;
+            const fullPath = path.join(currDir, item.name);
+            const relPath = path.relative(PROJECT_ROOT, fullPath).replace(/\\/g, '/');
+            if (item.isDirectory()) {
+                walkDir(fullPath);
+            } else if (item.isFile()) {
+                scanSingleFile(fullPath, relPath);
+            }
+        }
+    };
+
+    if (targetFilepath) {
+        const absTarget = resolveSafePath(targetFilepath);
+        if (!fs.existsSync(absTarget)) {
+            throw new Error(`File tidak ditemukan untuk dicari: ${targetFilepath}`);
+        }
+        const relTarget = path.relative(PROJECT_ROOT, absTarget).replace(/\\/g, '/');
+        scanSingleFile(absTarget, relTarget);
+    } else {
+        walkDir(PROJECT_ROOT);
+    }
+
+    return {
+        projectId: PROJECT_ID,
+        query,
+        filepath: targetFilepath || null,
+        caseSensitive: Boolean(caseSensitive),
+        scannedFiles,
+        count: matches.length,
+        truncated: matches.length >= safeMax,
+        matches
+    };
+}
+
 function resolveSafeBackupPath(timestamp, relFilepath) {
     if (!fs.existsSync(BACKUP_ROOT)) {
         throw new Error('Belum ada direktori backup untuk projek ini.');
@@ -220,7 +291,7 @@ function executeSingleAction(op, { allowDestructive = false } = {}) {
     if (!op || typeof op !== 'object' || Array.isArray(op)) {
         throw new Error('Item operasi harus berupa objek JSON valid.');
     }
-    const { action, filepath, content, patches, startLine, limit } = op;
+    const { action, filepath, content, patches, startLine, limit, query, caseSensitive, maxResults } = op;
 
     switch (action) {
         case 'get_info': {
@@ -244,6 +315,15 @@ function executeSingleAction(op, { allowDestructive = false } = {}) {
                 hasGit: hasGitRepo(),
                 files: listFilesRecursive(PROJECT_ROOT)
             };
+        }
+
+        case 'search_files': {
+            return searchInProject({
+                query,
+                targetFilepath: filepath || null,
+                caseSensitive,
+                maxResults
+            });
         }
 
         case 'read_file': {
