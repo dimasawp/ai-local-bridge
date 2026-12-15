@@ -134,6 +134,91 @@ function hasGitRepo() {
     return fs.existsSync(path.join(PROJECT_ROOT, '.git'));
 }
 
+function resolveSafeBackupPath(timestamp, relFilepath) {
+    if (!fs.existsSync(BACKUP_ROOT)) {
+        throw new Error('Belum ada direktori backup untuk projek ini.');
+    }
+    const backupRootWithSep = BACKUP_ROOT.endsWith(path.sep) ? BACKUP_ROOT : BACKUP_ROOT + path.sep;
+
+    const snapshots = fs.readdirSync(BACKUP_ROOT, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+        .reverse();
+
+    if (snapshots.length === 0) {
+        throw new Error('Tidak ada snapshot backup yang tersedia untuk projek ini.');
+    }
+
+    const cleanRel = String(relFilepath || '').replace(/^[/\\]+/, '');
+    if (!cleanRel) {
+        throw new Error('Properti "filepath" diperlukan untuk operasi backup/restore.');
+    }
+
+    const candidateTimestamps = timestamp ? [String(timestamp)] : snapshots;
+    for (const ts of candidateTimestamps) {
+        if (!/^[a-zA-Z0-9._-]+$/.test(ts)) {
+            throw new Error('Format timestamp backup tidak valid.');
+        }
+        const candidate = path.resolve(BACKUP_ROOT, ts, cleanRel);
+        if (!candidate.startsWith(backupRootWithSep)) {
+            throw new Error('AKSES DITOLAK: Path backup berada di luar scope backup projek.');
+        }
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            return { backupFilePath: candidate, timestamp: ts, relPath: cleanRel };
+        }
+    }
+
+    throw new Error(`File backup tidak ditemukan untuk "${cleanRel}"${timestamp ? ` pada snapshot ${timestamp}` : ''}.`);
+}
+
+function listProjectBackups(filterFilepath) {
+    if (!fs.existsSync(BACKUP_ROOT)) {
+        return [];
+    }
+    const backupRootWithSep = BACKUP_ROOT.endsWith(path.sep) ? BACKUP_ROOT : BACKUP_ROOT + path.sep;
+    const normalizedFilter = filterFilepath
+        ? String(filterFilepath).replace(/^[/\\]+/, '').replace(/\\/g, '/')
+        : null;
+
+    const snapshots = fs.readdirSync(BACKUP_ROOT, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => d.name)
+        .sort()
+        .reverse();
+
+    const entries = [];
+    for (const ts of snapshots) {
+        const snapDir = path.resolve(BACKUP_ROOT, ts);
+        if (!snapDir.startsWith(backupRootWithSep)) continue;
+
+        const walk = (currDir) => {
+            for (const item of fs.readdirSync(currDir, { withFileTypes: true })) {
+                const full = path.join(currDir, item.name);
+                if (!full.startsWith(backupRootWithSep)) continue;
+                if (item.isDirectory()) {
+                    walk(full);
+                } else if (item.isFile()) {
+                    const rel = path.relative(snapDir, full).replace(/\\/g, '/');
+                    if (!normalizedFilter || rel === normalizedFilter) {
+                        const st = fs.statSync(full);
+                        entries.push({
+                            timestamp: ts,
+                            filepath: rel,
+                            sizeBytes: st.size
+                        });
+                    }
+                }
+            }
+        };
+        walk(snapDir);
+    }
+    return entries;
+}
+
+function __noopClosedBrace() {
+}
+
 // ============================================================================
 // HTTP SERVER
 // ============================================================================
@@ -310,6 +395,38 @@ const server = http.createServer((req, res) => {
                         filepath,
                         deleted: true,
                         backupSavedTo: backupPath
+                    };
+                    break;
+                }
+
+                case 'list_backups': {
+                    const backups = listProjectBackups(filepath);
+                    result = {
+                        projectId: PROJECT_ID,
+                        backupRoot: BACKUP_ROOT,
+                        count: backups.length,
+                        backups
+                    };
+                    break;
+                }
+
+                case 'restore_backup': {
+                    if (payload.confirmed !== true) {
+                        throw new Error('Operasi restore_backup memerlukan konfirmasi eksplisit (confirmed: true).');
+                    }
+                    const absTarget = resolveSafePath(filepath);
+                    const { backupFilePath, timestamp: usedTs, relPath } = resolveSafeBackupPath(payload.timestamp, filepath);
+                    const preRestoreBackup = fs.existsSync(absTarget) ? backupFileIfExists(absTarget) : null;
+
+                    fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+                    fs.copyFileSync(backupFilePath, absTarget);
+
+                    result = {
+                        projectId: PROJECT_ID,
+                        filepath: relPath,
+                        restoredFrom: backupFilePath,
+                        snapshotTimestamp: usedTs,
+                        previousStateBackup: preRestoreBackup
                     };
                     break;
                 }

@@ -24,7 +24,7 @@
   let isLogExpanded = false;
   let lastProcessedSignature = '';
   let lastObservedDebounceSig = '';
-  let pendingDeleteCommand = null;
+  let pendingMutativeCommand = null;
   let statusIntervalId = null;
   let seedTimerId = null;
   let lastKnownUrl = window.location.href;
@@ -227,7 +227,7 @@
       <div id="bridge-confirm-box" style="display:none; background:#3b1619; border:1px solid #ef4444; border-radius:6px; padding:8px; flex-direction:column; gap:6px;">
         <div id="bridge-confirm-text" style="color:#fecaca; font-size:11px; line-height:1.4;"></div>
         <div style="display:flex; gap:6px;">
-          <button id="btn-confirm-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#dc2626; color:#fff; border:none; border-radius:4px; font-weight:600;">Ya, Hapus</button>
+          <button id="btn-confirm-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#dc2626; color:#fff; border:none; border-radius:4px; font-weight:600;">Ya, Lanjutkan</button>
           <button id="btn-cancel-del" type="button" style="flex:1; cursor:pointer; padding:5px; background:#374151; color:#fff; border:none; border-radius:4px;">Batal</button>
         </div>
       </div>
@@ -631,7 +631,7 @@
       activated: false,
       activatedUrl: null
     };
-    pendingDeleteCommand = null;
+    pendingMutativeCommand = null;
     if (confirmBox) confirmBox.style.display = 'none';
     seedExistingCommandSignature();
     resetLoopGuard();
@@ -794,7 +794,7 @@
 
     return `[BRIDGE CONTRACT]
 Kamu terhubung dengan Local Project Bridge untuk projek target: "${projectLabel}".
-Hanya rujuk dan operasikan file pada projek target ini; jangan mencampuradukkan konteks projek lain.
+Hanya rujuk dan operasikan file pada projek target ini; jangan mencampuradukkan konteks projek lain.\n\nWAJIB: Bridge ini memakai blok kode \\x60\\x60\\x60bridge JSON di respons teks, BUKAN native function/tool calling API (DILARANG memanggil bridge:read_file atau tool API).
 
 Dalam percakapan ini, pengguna akan berganti fase menggunakan penanda di awal pesan:
 1. \`[MODE: PLAN]\` -> Fokus pada diskusi, arsitektur, analisis trade-off, dan rencana langkah kerja. Akses bridge terbatas READ-ONLY saja (hanya aksi \`get_info\`, \`list_files\`, \`read_file\`, otomatis dieksekusi untuk inspeksi proyek); DILARANG melakukan mutasi/penghapusan file (\`write_file\`, \`patch_file\`, \`delete_file\`).
@@ -810,7 +810,7 @@ Aksi yang tersedia:
 - \`"read_file"\` -> sertakan \`"filepath"\` (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)
 - \`"patch_file"\` -> sertakan \`"filepath"\` dan \`"patches": [{"search": "...", "replace": "..."}]\` (HANYA di \`[MODE: BUILD]\`; utamakan untuk edit sebagian file agar hemat token)
 - \`"write_file"\` -> sertakan \`"filepath"\` dan \`"content"\` (HANYA di \`[MODE: BUILD]\`; gunakan untuk file baru atau penggantian penuh)
-- \`"delete_file"\` -> sertakan \`"filepath"\` (HANYA di \`[MODE: BUILD]\`, memerlukan konfirmasi pengguna)
+- \`"delete_file"\` -> sertakan \`"filepath"\` (HANYA di \`[MODE: BUILD]\`, memerlukan konfirmasi pengguna)\n- \`"list_backups"\` -> opsional \`"filepath"\` untuk filter (diizinkan di \`[MODE: PLAN]\` & \`[MODE: BUILD]\`)\n- \`"restore_backup"\` -> sertakan \`"filepath"\` dan opsional \`"timestamp"\` (HANYA di \`[MODE: BUILD]\`, memerlukan konfirmasi pengguna)
 
 Aturan wajib:
 - Selalu panggil \`"list_files"\` dan \`"read_file"\` pada file terkait terlebih dahulu sebelum mengubah isi file.
@@ -1144,8 +1144,8 @@ Aturan wajib:
       return;
     }
 
-    const desiredTag = `[MODE: ${workflowMode.toUpperCase()}]`;
-    const withoutOldTag = trimmed.replace(/^\[MODE:\s*(PLAN|BUILD)\]\s*/i, '');
+    const desiredTag = workflowMode === 'build' ? '[MODE: BUILD | Blok ```bridge JSON saja, BUKAN tool call]' : '[MODE: PLAN]';
+    const withoutOldTag = trimmed.replace(/^\[MODE:\s*(PLAN|BUILD)(?:\s*\|[^\]]*)?\]\s*/i, '');
     const nextText = `${desiredTag}\n${withoutOldTag}`;
 
     if (currentText.trim() !== nextText.trim()) {
@@ -1210,9 +1210,26 @@ Aturan wajib:
     setLog(copied ? 'Kontrak dual-mode disalin ke clipboard.' : 'Gagal menyalin ke clipboard.');
   });
 
+  function sanitizeBridgeJsonText(src) {
+    let out = '';
+    let inStr = false;
+    let esc = false;
+    for (let i = 0; i < src.length; i++) {
+      const ch = src[i];
+      if (esc) { out += ch; esc = false; continue; }
+      if (ch === '\\') { out += ch; esc = true; continue; }
+      if (ch === '"') { inStr = !inStr; out += ch; continue; }
+      if (inStr && ch === '\r') { out += '\\r'; continue; }
+      if (inStr && ch === '\n') { out += '\\n'; continue; }
+      if (inStr && ch === '\t') { out += '\\t'; continue; }
+      out += ch;
+    }
+    return out;
+  }
+
   function parseBridgeJson(raw) {
     try {
-      return JSON.parse(raw);
+      return JSON.parse(sanitizeBridgeJsonText(String(raw || '').trim()));
     } catch {
       const actionMatch = raw.match(/"action"\s*:\s*"([^"]+)"/);
       const pathMatch = raw.match(/"filepath"\s*:\s*"([^"]+)"/);
@@ -1359,11 +1376,17 @@ Aturan wajib:
       return;
     }
 
-    if (cmdPayload.action === 'delete_file' && cmdPayload.confirmed !== true) {
-      pendingDeleteCommand = cmdPayload;
-      confirmText.textContent = `Konfirmasi hapus file: "${cmdPayload.filepath}"? (Backup akan disimpan sebelum dihapus)`;
+    if ((cmdPayload.action === 'delete_file' || cmdPayload.action === 'restore_backup') && cmdPayload.confirmed !== true) {
+      pendingMutativeCommand = cmdPayload;
+      if (cmdPayload.action === 'delete_file') {
+        confirmText.textContent = `Konfirmasi hapus file: "${cmdPayload.filepath}"? (Backup akan disimpan sebelum dihapus)`;
+        setLog(`Menunggu konfirmasi hapus: ${cmdPayload.filepath}`);
+      } else {
+        const tsLabel = cmdPayload.timestamp ? `snapshot ${cmdPayload.timestamp}` : 'snapshot terbaru';
+        confirmText.textContent = `Konfirmasi restore "${cmdPayload.filepath}" dari ${tsLabel}? (Kondisi file saat ini akan di-backup jika ada)`;
+        setLog(`Menunggu konfirmasi restore: ${cmdPayload.filepath} (${tsLabel})`);
+      }
       confirmBox.style.display = 'flex';
-      setLog(`Menunggu konfirmasi hapus: ${cmdPayload.filepath}`);
       return;
     }
 
@@ -1403,7 +1426,11 @@ Aturan wajib:
       if (!res || !res.ok) {
         const errMsg = res?.data?.error || res?.error || 'Gagal menjalankan perintah.';
         setLog(`Error: ${errMsg}`);
-        deliverResultText(`[Bridge Error]: ${errMsg}`, false, { filename: 'bridge-error.txt' });
+        const shouldAutoSendError = activeExecMode === 'auto' && autoTurns < MAX_AUTO_TURNS;
+        if (shouldAutoSendError) {
+          autoTurns += 1;
+        }
+        deliverResultText(`[Bridge Error]: ${errMsg}`, shouldAutoSendError, { filename: 'bridge-error.txt' });
         return;
       }
 
@@ -1422,21 +1449,22 @@ Aturan wajib:
 
   addTrackedListener(document.getElementById('btn-confirm-del'), 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
-    if (!pendingDeleteCommand) return;
-    const toDelete = { ...pendingDeleteCommand, confirmed: true };
-    pendingDeleteCommand = null;
+    if (!pendingMutativeCommand) return;
+    const approvedCmd = { ...pendingMutativeCommand, confirmed: true };
+    pendingMutativeCommand = null;
     confirmBox.style.display = 'none';
-    executeCommandPayload(toDelete);
+    executeCommandPayload(approvedCmd);
   });
 
   addTrackedListener(document.getElementById('btn-cancel-del'), 'click', () => {
     if (!isContextValid()) { cleanupInvalidContext(); return; }
-    if (!pendingDeleteCommand) return;
-    const cancelledFile = pendingDeleteCommand.filepath;
-    pendingDeleteCommand = null;
+    if (!pendingMutativeCommand) return;
+    const cancelledAction = pendingMutativeCommand.action;
+    const cancelledFile = pendingMutativeCommand.filepath;
+    pendingMutativeCommand = null;
     confirmBox.style.display = 'none';
-    setLog(`Penghapusan "${cancelledFile}" dibatalkan.`);
-    deliverResultText(`[Bridge Info]: Penghapusan file "${cancelledFile}" dibatalkan oleh pengguna.`, false, { filename: 'bridge-info.txt' });
+    setLog(`Aksi ${cancelledAction} pada "${cancelledFile}" dibatalkan.`);
+    deliverResultText(`[Bridge Info]: Aksi ${cancelledAction} pada file "${cancelledFile}" dibatalkan oleh pengguna.`, false, { filename: 'bridge-info.txt' });
   });
 
   addTrackedListener(document.getElementById('btn-run-now'), 'click', () => {
