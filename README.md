@@ -10,7 +10,7 @@ Dengan alat ini, Anda dapat menjalankan banyak projek sekaligus secara terpisah.
 
 * **Multi-Project Isolation & Auto-Port Fallback (`3333–3345`):** Menjalankan beberapa server bridge secara bersamaan untuk folder projek yang berbeda. Port otomatis mencari slot kosong jika `3333` sedang dipakai.
 * **Deterministic `projectId` & Isolated Backup:** Setiap folder menghasilkan `projectId` unik (format `<nama-folder>#<hash>`) dengan direktori *backup* terpisah di `~/.ai-bridge-backups/<nama-folder>_<hash>/`.
-* **Atomic `patch_file` dengan Auto-Backup:** Menyunting sebagian file secara presisi dengan validasi kecocokan tunggal (`search` unik) serta cadangan otomatis sebelum perubahan ditulis ke disk.
+* **Atomic `patch_file` & `batch` dengan Auto-Backup:** Menyunting sebagian file secara presisi dengan validasi kecocokan tunggal (`search` unik), mengeksekusi banyak aksi berantai dalam satu `batch` (hingga 50 operasi dengan dukungan `stopOnError` dan konfirmasi eksplisit untuk aksi destruktif/`restore_backup`), serta menyimpan cadangan otomatis sebelum perubahan ditulis ke disk.
 * **Lifecycle Cleanup & Context Guard:** Membersihkan *listener*, *timer*, *observer*, dan elemen *dock* saat konteks ekstensi tidak valid atau dinonaktifkan tanpa harus menunggu *refresh* manual.
 * **Multi-AI Chat Domain Support (`manifest.json`):** Mendukung banyak platform chat AI web melalui *host permissions* di `ai-local-bridge-extention/manifest.json`.
 * **Two-Tier UI (Toolbar Popup + Floating Mini-Dock):**
@@ -106,7 +106,7 @@ ai-local-bridge/
   * Saat Anda mengetik dan mengirim prompt, ekstensi otomatis menyisipkan `[MODE: PLAN]` di awal pesan.
 * **Mode `Build`:**
   * Klik tombol **Build** pada Mini-Dock saat rencana sudah siap dieksekusi. Prompt berikutnya otomatis diawali `[MODE: BUILD]`.
-  * **Eksekusi Semi-Otomatis (Default):** Klik **Jalankan** pada baris *Perintah AI Terakhir* setiap kali AI mengeluarkan blok perintah `bridge` (`get_info`, `list_files`, `read_file`, `patch_file`, `write_file`, `delete_file`). Hasilnya akan diisikan ke kotak chat untuk Anda kirim kembali.
+  * **Eksekusi Semi-Otomatis (Default):** Klik **Jalankan** pada baris *Perintah AI Terakhir* setiap kali AI mengeluarkan blok perintah `bridge` (`get_info`, `list_files`, `read_file`, `patch_file`, `write_file`, `delete_file`, `batch`, `list_backups`, `restore_backup`). Hasilnya akan diisikan ke kotak chat untuk Anda kirim kembali.
   * **Eksekusi Otomatis:** Ubah pilihan *Eksekusi* ke **Otomatis** untuk menjalankan rangkaian perintah secara berantai hingga selesai (dengan *loop guard* untuk mencegah perulangan perintah identik berlebih).
   * **Konfirmasi Hapus (`delete_file`):** Penghapusan file selalu meminta konfirmasi eksplisit (**Ya, Hapus** / **Batal**) di Mini-Dock dan membuat *backup* terlebih dahulu.
 

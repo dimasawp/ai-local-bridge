@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 - Atomic `patch_file` action with unique `search` match validation and automatic backup prior to disk writes.
+- `batch` action execution (up to 50 operations, `stopOnError` support, and explicit confirmation guard for destructive/restore actions) along with `list_backups` and `restore_backup` support in `server.js`.
 - Multi-AI chat domain support in `ai-local-bridge-extention/manifest.json` (`gemini.google.com`, `claude.ai`, `chatgpt.com`, `chat.openai.com`, `chat.deepseek.com`, `copilot.microsoft.com`, `www.copilot.microsoft.com`, `www.perplexity.ai`, `grok.com`, `x.com/i/grok`, `poe.com`, `huggingface.co/chat`, and `chat.mistral.ai`).
 - Extension lifecycle cleanup and runtime context guard in `content.js` to detach listeners, timers, observers, and dock UI cleanly when the extension context is invalidated or disabled without requiring a manual page reload.
 - Version-agnostic release workflow guide in `docs/RELEASE-GUIDE.md` with SemVer conventions and `v0.1.0` reference examples.
@@ -25,7 +26,7 @@ Rilis perdana **AI Local Bridge** untuk menghubungkan chat AI berbasis browser (
   - Identifikasi projek deterministik (`projectId` dengan format `<nama-folder>#<hash>`).
   - Isolasi direktori cadangan (*backup*) per projek di `~/.ai-bridge-backups/<nama-folder>_<hash>/`.
   - Proteksi *path traversal* dan pemblokiran file sensitif (`.env`) serta folder berat (`node_modules`, `.git`, `dist`, `build`).
-- **Browser Extension Manifest V3 (`ai-local-bridge-extension`):**
+- **Browser Extension Manifest V3 (`ai-local-bridge-extention`):**
   - **Port Discovery (`background.js`):** Pemindaian otomatis server lokal aktif pada rentang port `3333–3345`.
   - **URL-to-Project Binding:** Pengikatan spesifik antara URL chat dengan `projectId` menggunakan `chrome.storage.local` serta pemulihan otomatis (*auto-restore*) saat halaman di-refresh.
   - **Two-Tier UI (`popup.html` & `popup.js`):** *Toolbar Popup* untuk aktivasi *on-demand* per tab, *bind/unbind* projek, peringatan *mismatch*, serta *export/import* konfigurasi *binding* dalam format JSON.

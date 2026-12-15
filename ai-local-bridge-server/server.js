@@ -216,7 +216,174 @@ function listProjectBackups(filterFilepath) {
     return entries;
 }
 
-function __noopClosedBrace() {
+function executeSingleAction(op, { allowDestructive = false } = {}) {
+    if (!op || typeof op !== 'object' || Array.isArray(op)) {
+        throw new Error('Item operasi harus berupa objek JSON valid.');
+    }
+    const { action, filepath, content, patches, startLine, limit } = op;
+
+    switch (action) {
+        case 'get_info': {
+            return {
+                version: VERSION,
+                port: activePort,
+                projectId: PROJECT_ID,
+                projectName: PROJECT_NAME,
+                hasGit: hasGitRepo(),
+                backupDir: BACKUP_ROOT
+            };
+        }
+
+        case 'list_files': {
+            if (!fs.existsSync(PROJECT_ROOT)) {
+                fs.mkdirSync(PROJECT_ROOT, { recursive: true });
+            }
+            return {
+                projectId: PROJECT_ID,
+                projectName: PROJECT_NAME,
+                hasGit: hasGitRepo(),
+                files: listFilesRecursive(PROJECT_ROOT)
+            };
+        }
+
+        case 'read_file': {
+            const absRead = resolveSafePath(filepath);
+            if (!fs.existsSync(absRead)) {
+                throw new Error(`File tidak ditemukan: ${filepath}`);
+            }
+            const stat = fs.statSync(absRead);
+            if (stat.size > 512 * 1024) {
+                throw new Error(`File terlalu besar (${stat.size} bytes) untuk dibaca sekaligus.`);
+            }
+            const rawContent = fs.readFileSync(absRead, 'utf-8');
+            const allLines = rawContent.split(/\r?\n/);
+            const totalLines = allLines.length;
+
+            const hasRange = startLine !== undefined || limit !== undefined;
+            if (hasRange) {
+                const safeStart = Math.max(1, Number(startLine) || 1);
+                const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 250));
+                const startIdx = safeStart - 1;
+                const endIdx = Math.min(totalLines, startIdx + safeLimit);
+                const slicedLines = allLines.slice(startIdx, endIdx);
+
+                return {
+                    projectId: PROJECT_ID,
+                    filepath,
+                    startLine: safeStart,
+                    endLine: endIdx,
+                    totalLines,
+                    hasMore: endIdx < totalLines,
+                    content: slicedLines.join('\n')
+                };
+            }
+            return {
+                projectId: PROJECT_ID,
+                filepath,
+                totalLines,
+                content: rawContent
+            };
+        }
+
+        case 'write_file': {
+            if (typeof content !== 'string') {
+                throw new Error('Properti "content" harus berupa string.');
+            }
+            const absWrite = resolveSafePath(filepath);
+            const existed = fs.existsSync(absWrite);
+            const backupPath = existed ? backupFileIfExists(absWrite) : null;
+
+            fs.mkdirSync(path.dirname(absWrite), { recursive: true });
+            fs.writeFileSync(absWrite, content, 'utf-8');
+
+            return {
+                projectId: PROJECT_ID,
+                filepath,
+                mode: existed ? 'updated' : 'created',
+                backupSavedTo: backupPath
+            };
+        }
+
+        case 'patch_file': {
+            const absPatch = resolveSafePath(filepath);
+            if (!fs.existsSync(absPatch)) {
+                throw new Error(`File tidak ditemukan untuk di-patch: ${filepath}`);
+            }
+            const stat = fs.statSync(absPatch);
+            if (!stat.isFile()) {
+                throw new Error(`Target bukan file: ${filepath}`);
+            }
+            const currentContent = fs.readFileSync(absPatch, 'utf-8');
+            const { nextContent, summary } = applyPatchesAtomically(currentContent, patches);
+            const backupPath = backupFileIfExists(absPatch);
+
+            fs.writeFileSync(absPatch, nextContent, 'utf-8');
+
+            return {
+                projectId: PROJECT_ID,
+                filepath,
+                appliedPatches: summary.length,
+                patchesSummary: summary,
+                backupSavedTo: backupPath
+            };
+        }
+
+        case 'delete_file': {
+            if (!allowDestructive && op.confirmed !== true) {
+                throw new Error('Operasi delete_file memerlukan konfirmasi eksplisit (confirmed: true).');
+            }
+            const absDel = resolveSafePath(filepath);
+            if (!fs.existsSync(absDel)) {
+                throw new Error(`File tidak ditemukan untuk dihapus: ${filepath}`);
+            }
+            const backupPath = backupFileIfExists(absDel);
+            fs.unlinkSync(absDel);
+
+            return {
+                projectId: PROJECT_ID,
+                filepath,
+                deleted: true,
+                backupSavedTo: backupPath
+            };
+        }
+
+        case 'list_backups': {
+            const backups = listProjectBackups(filepath);
+            return {
+                projectId: PROJECT_ID,
+                backupRoot: BACKUP_ROOT,
+                count: backups.length,
+                backups
+            };
+        }
+
+        case 'restore_backup': {
+            if (!allowDestructive && op.confirmed !== true) {
+                throw new Error('Operasi restore_backup memerlukan konfirmasi eksplisit (confirmed: true).');
+            }
+            const absTarget = resolveSafePath(filepath);
+            const { backupFilePath, timestamp: usedTs, relPath } = resolveSafeBackupPath(op.timestamp, filepath);
+            const preRestoreBackup = fs.existsSync(absTarget) ? backupFileIfExists(absTarget) : null;
+
+            fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+            fs.copyFileSync(backupFilePath, absTarget);
+
+            return {
+                projectId: PROJECT_ID,
+                filepath: relPath,
+                restoredFrom: backupFilePath,
+                snapshotTimestamp: usedTs,
+                previousStateBackup: preRestoreBackup
+            };
+        }
+
+        case 'batch': {
+            throw new Error('Operasi batch tidak dapat bersarang di dalam batch.');
+        }
+
+        default:
+            throw new Error(`Action tidak didukung: ${action}`);
+    }
 }
 
 // ============================================================================
@@ -264,175 +431,58 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
         try {
             const payload = JSON.parse(rawBody);
-            const { action, filepath, content, patches, startLine, limit } = payload;
+            const { action } = payload;
             let result;
 
-            switch (action) {
-                case 'get_info': {
-                    result = {
-                        version: VERSION,
-                        port: activePort,
-                        projectId: PROJECT_ID,
-                        projectName: PROJECT_NAME,
-                        hasGit: hasGitRepo(),
-                        backupDir: BACKUP_ROOT
-                    };
-                    break;
+            if (action === 'batch') {
+                if (!Array.isArray(payload.operations) || payload.operations.length === 0) {
+                    throw new Error('Properti "operations" harus berupa array non-kosong untuk action "batch".');
+                }
+                if (payload.operations.length > 50) {
+                    throw new Error('Jumlah operasi batch melebihi batas maksimum (50 item).');
+                }
+                const stopOnError = payload.stopOnError !== false;
+                const allowDestructive = payload.confirmed === true;
+                const itemResults = [];
+                let stoppedEarly = false;
+
+                for (let i = 0; i < payload.operations.length; i++) {
+                    const op = payload.operations[i];
+                    try {
+                        const itemRes = executeSingleAction(op, { allowDestructive });
+                        itemResults.push({
+                            index: i,
+                            action: op.action,
+                            filepath: op.filepath || null,
+                            status: 'ok',
+                            result: itemRes
+                        });
+                    } catch (opErr) {
+                        itemResults.push({
+                            index: i,
+                            action: op && typeof op === 'object' ? (op.action || null) : null,
+                            filepath: op && typeof op === 'object' ? (op.filepath || null) : null,
+                            status: 'error',
+                            error: opErr.message
+                        });
+                        if (stopOnError) {
+                            stoppedEarly = true;
+                            break;
+                        }
+                    }
                 }
 
-                case 'list_files': {
-                    if (!fs.existsSync(PROJECT_ROOT)) {
-                        fs.mkdirSync(PROJECT_ROOT, { recursive: true });
-                    }
-                    result = {
-                        projectId: PROJECT_ID,
-                        projectName: PROJECT_NAME,
-                        hasGit: hasGitRepo(),
-                        files: listFilesRecursive(PROJECT_ROOT)
-                    };
-                    break;
-                }
-
-                case 'read_file': {
-                    const absRead = resolveSafePath(filepath);
-                    if (!fs.existsSync(absRead)) {
-                        throw new Error(`File tidak ditemukan: ${filepath}`);
-                    }
-                    const stat = fs.statSync(absRead);
-                    if (stat.size > 512 * 1024) {
-                        throw new Error(`File terlalu besar (${stat.size} bytes) untuk dibaca sekaligus.`);
-                    }
-                    const rawContent = fs.readFileSync(absRead, 'utf-8');
-                    const allLines = rawContent.split(/\r?\n/);
-                    const totalLines = allLines.length;
-
-                    const hasRange = startLine !== undefined || limit !== undefined;
-                    if (hasRange) {
-                        const safeStart = Math.max(1, Number(startLine) || 1);
-                        const safeLimit = Math.min(1000, Math.max(1, Number(limit) || 250));
-                        const startIdx = safeStart - 1;
-                        const endIdx = Math.min(totalLines, startIdx + safeLimit);
-                        const slicedLines = allLines.slice(startIdx, endIdx);
-
-                        result = {
-                            projectId: PROJECT_ID,
-                            filepath,
-                            startLine: safeStart,
-                            endLine: endIdx,
-                            totalLines,
-                            hasMore: endIdx < totalLines,
-                            content: slicedLines.join('\n')
-                        };
-                    } else {
-                        result = {
-                            projectId: PROJECT_ID,
-                            filepath,
-                            totalLines,
-                            content: rawContent
-                        };
-                    }
-                    break;
-                }
-
-                case 'write_file': {
-                    if (typeof content !== 'string') {
-                        throw new Error('Properti "content" harus berupa string.');
-                    }
-                    const absWrite = resolveSafePath(filepath);
-                    const existed = fs.existsSync(absWrite);
-                    const backupPath = existed ? backupFileIfExists(absWrite) : null;
-
-                    fs.mkdirSync(path.dirname(absWrite), { recursive: true });
-                    fs.writeFileSync(absWrite, content, 'utf-8');
-
-                    result = {
-                        projectId: PROJECT_ID,
-                        filepath,
-                        mode: existed ? 'updated' : 'created',
-                        backupSavedTo: backupPath
-                    };
-                    break;
-                }
-
-                case 'patch_file': {
-                    const absPatch = resolveSafePath(filepath);
-                    if (!fs.existsSync(absPatch)) {
-                        throw new Error(`File tidak ditemukan untuk di-patch: ${filepath}`);
-                    }
-                    const stat = fs.statSync(absPatch);
-                    if (!stat.isFile()) {
-                        throw new Error(`Target bukan file: ${filepath}`);
-                    }
-                    const currentContent = fs.readFileSync(absPatch, 'utf-8');
-                    const { nextContent, summary } = applyPatchesAtomically(currentContent, patches);
-                    const backupPath = backupFileIfExists(absPatch);
-
-                    fs.writeFileSync(absPatch, nextContent, 'utf-8');
-
-                    result = {
-                        projectId: PROJECT_ID,
-                        filepath,
-                        appliedPatches: summary.length,
-                        patchesSummary: summary,
-                        backupSavedTo: backupPath
-                    };
-                    break;
-                }
-
-                case 'delete_file': {
-                    if (payload.confirmed !== true) {
-                        throw new Error('Operasi delete_file memerlukan konfirmasi eksplisit (confirmed: true).');
-                    }
-                    const absDel = resolveSafePath(filepath);
-                    if (!fs.existsSync(absDel)) {
-                        throw new Error(`File tidak ditemukan untuk dihapus: ${filepath}`);
-                    }
-                    const backupPath = backupFileIfExists(absDel);
-                    fs.unlinkSync(absDel);
-
-                    result = {
-                        projectId: PROJECT_ID,
-                        filepath,
-                        deleted: true,
-                        backupSavedTo: backupPath
-                    };
-                    break;
-                }
-
-                case 'list_backups': {
-                    const backups = listProjectBackups(filepath);
-                    result = {
-                        projectId: PROJECT_ID,
-                        backupRoot: BACKUP_ROOT,
-                        count: backups.length,
-                        backups
-                    };
-                    break;
-                }
-
-                case 'restore_backup': {
-                    if (payload.confirmed !== true) {
-                        throw new Error('Operasi restore_backup memerlukan konfirmasi eksplisit (confirmed: true).');
-                    }
-                    const absTarget = resolveSafePath(filepath);
-                    const { backupFilePath, timestamp: usedTs, relPath } = resolveSafeBackupPath(payload.timestamp, filepath);
-                    const preRestoreBackup = fs.existsSync(absTarget) ? backupFileIfExists(absTarget) : null;
-
-                    fs.mkdirSync(path.dirname(absTarget), { recursive: true });
-                    fs.copyFileSync(backupFilePath, absTarget);
-
-                    result = {
-                        projectId: PROJECT_ID,
-                        filepath: relPath,
-                        restoredFrom: backupFilePath,
-                        snapshotTimestamp: usedTs,
-                        previousStateBackup: preRestoreBackup
-                    };
-                    break;
-                }
-
-                default:
-                    throw new Error(`Action tidak didukung: ${action}`);
+                result = {
+                    projectId: PROJECT_ID,
+                    total: payload.operations.length,
+                    executed: itemResults.length,
+                    succeeded: itemResults.filter((r) => r.status === 'ok').length,
+                    failed: itemResults.filter((r) => r.status === 'error').length,
+                    stoppedEarly,
+                    results: itemResults
+                };
+            } else {
+                result = executeSingleAction(payload, { allowDestructive: payload.confirmed === true });
             }
 
             res.writeHead(200, { 'Content-Type': 'application/json' });
